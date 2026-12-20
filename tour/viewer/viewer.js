@@ -59,6 +59,13 @@ const DEFAULTS = {
     strength: 0.55,     // 0 = off, 1 = black at `end`
     start: 45,          // degrees off-axis where darkening begins
     end: 100,           // degrees off-axis where it reaches full strength
+    // Bright areas are spared: the darkening is reduced by up to
+    // highlightProtect as the blurred brightness (0-1) goes from
+    // highlightStart to highlightEnd.
+    highlightProtect: 0.85,
+    highlightStart: 0.5,
+    highlightEnd: 0.9,
+    highlightBlur: 32,  // size of the brightness blur (32 ~ 5 mip levels)
   },
   navigation: {
     tolerance: 35,       // max yaw distance (deg) between a click and a link
@@ -180,6 +187,7 @@ uniform mat3 uRotB;     // camera -> world, image B
 uniform vec2 uAnchor;   // transition zoom centre, in NDC
 uniform vec2 uZoom;     // transition zoom factor for A and B
 uniform vec3 uVignette; // strength, start angle, end angle (radians off-axis)
+uniform vec4 uVigLight; // highlight protection, start, end luminance, blur
 const float PI = 3.141592653589793;
 
 // See projInverse() in viewer.js for the maths.
@@ -205,7 +213,9 @@ vec3 rayDir(float zoom) {
   return normalize(vec3(t * p, t * e - d));   // camera space
 }
 
-vec3 samplePano(sampler2D tex, vec3 dir) {
+// blur > 1 samples a smaller mip level (blur 32 ~ 5 levels down): a soft,
+// local average of the image around that direction.
+vec3 samplePano(sampler2D tex, vec3 dir, float blur) {
   float u = atan(dir.x, dir.z) / (2.0 * PI) + 0.5;
   float v = 0.5 - asin(clamp(dir.y, -1.0, 1.0)) / PI;
   // u jumps from 1 to 0 at the back seam; take derivatives from a copy that
@@ -214,19 +224,32 @@ vec3 samplePano(sampler2D tex, vec3 dir) {
   vec2 dA = vec2(dFdx(u), dFdy(u));
   vec2 dB = vec2(dFdx(u2), dFdy(u2));
   vec2 du = dot(dA, dA) <= dot(dB, dB) ? dA : dB;
-  return textureGrad(tex, vec2(u, v), vec2(du.x, dFdx(v)), vec2(du.y, dFdy(v))).rgb;
+  return textureGrad(tex, vec2(u, v),
+    blur * vec2(du.x, dFdx(v)), blur * vec2(du.y, dFdy(v))).rgb;
 }
 
 void main() {
   vec3 rayA = rayDir(uZoom.x);
-  vec3 col = samplePano(uTexA, uRot * rayA);
-  if (uMix > 0.0) col = mix(col, samplePano(uTexB, uRotB * rayDir(uZoom.y)), uMix);
+  vec3 dirA = uRot * rayA;
+  vec3 col = samplePano(uTexA, dirA, 1.0);
+  vec3 soft = samplePano(uTexA, dirA, uVigLight.w);
+  if (uMix > 0.0) {
+    vec3 dirB = uRotB * rayDir(uZoom.y);
+    col = mix(col, samplePano(uTexB, dirB, 1.0), uMix);
+    soft = mix(soft, samplePano(uTexB, dirB, uVigLight.w), uMix);
+  }
   // Vignette by angle away from the view axis: invisible when zoomed in,
   // stronger as wider angles come on screen. Measured on the un-zoomed ray
   // so the transition's fly-in does not shrink it.
   vec3 rayV = uZoom.x == 1.0 ? rayA : rayDir(1.0);
   float off = acos(clamp(rayV.z, -1.0, 1.0));
-  col *= 1.0 - uVignette.x * smoothstep(uVignette.y, uVignette.z, off);
+  float vig = uVignette.x * smoothstep(uVignette.y, uVignette.z, off);
+  // Bright areas (judged on the blurred image, so a lamp spares its whole
+  // surroundings rather than single pixels) are barely darkened, as on a
+  // camera where highlights stay clipped while the rest falls off.
+  float lum = dot(soft, vec3(0.2126, 0.7152, 0.0722));
+  vig *= 1.0 - uVigLight.x * smoothstep(uVigLight.y, uVigLight.z, lum);
+  col *= 1.0 - vig;
   outColor = vec4(col, 1.0);
 }`;
 
@@ -453,7 +476,7 @@ export class PanoViewer {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     gl.useProgram(prog);
     this.u = {};
-    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uS', 'uRot', 'uRotB', 'uAnchor', 'uZoom', 'uVignette']) {
+    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uS', 'uRot', 'uRotB', 'uAnchor', 'uZoom', 'uVignette', 'uVigLight']) {
       this.u[n] = gl.getUniformLocation(prog, n);
     }
     gl.uniform1i(this.u.uTexA, 0);
@@ -717,6 +740,8 @@ export class PanoViewer {
     gl.uniform1f(this.u.uS, f.s);
     const vg = this.cfg.vignette;
     gl.uniform3f(this.u.uVignette, vg.strength, vg.start * DEG, vg.end * DEG);
+    gl.uniform4f(this.u.uVigLight, vg.highlightProtect, vg.highlightStart,
+      vg.highlightEnd, vg.highlightBlur);
     gl.uniformMatrix3fv(this.u.uRot, false, f.rot);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texA);

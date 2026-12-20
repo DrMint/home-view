@@ -25,7 +25,11 @@
   "vignette": {
     "strength": 1,
     "start": 50,
-    "end": 100
+    "end": 90,
+    "highlightProtect": 0.9,
+    "highlightStart": 0.9,
+    "highlightBlur": 1,
+    "highlightEnd": 1
   },
   "navigation": {
     "tolerance": 35,
