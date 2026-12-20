@@ -961,17 +961,33 @@ export class PanoViewer {
       this.zoomTarget = clamp((2 * Math.atan(tan)) / DEG, lo, hi);
     }, { passive: false });
 
+    // Keys are read page-wide, so they work without clicking the viewer
+    // first; typing in a form field elsewhere on the page is left alone.
+    // (When the page itself is inside an iframe, the browser still only
+    // sends keys once the iframe has been clicked.)
     this.keys = new Set();
-    c.addEventListener('keydown', e => {
+    const typing = t =>
+      t instanceof Element && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    window.addEventListener('keydown', e => {
+      if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key;
+      if (k === ' ') {
+        // Move towards where the view is pointing, as a double-click at the
+        // centre would. Holding Space keeps walking: repeats are ignored
+        // while a transition runs, so the next one starts when it ends.
+        e.preventDefault();
+        const link = this._linkForYaw(this.yaw);
+        if (link) this.goTo(link.scene, { link });
+        return;
+      }
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '+', '=', '-', '_'].includes(k)) {
         e.preventDefault();
         this.keys.add(k);
         if (!k.startsWith('Arrow')) this.zoomTarget = null;
       }
     });
-    c.addEventListener('keyup', e => this.keys.delete(e.key));
-    c.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('keyup', e => this.keys.delete(e.key));
+    window.addEventListener('blur', () => this.keys.clear());
   }
 
   _onTap(e, g, lastTap) {
