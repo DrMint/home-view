@@ -13,6 +13,7 @@
 // the image, yaw grows to the right, pitch grows upwards, all in degrees.
 
 const DEG = Math.PI / 180;
+const MIN_HIT_PX = 26;   // smallest radius (CSS px) of a link circle's hit area
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const lerp = (a, b, t) => a + (b - a) * t;
 const smoothstep = (a, b, x) => {
@@ -445,9 +446,15 @@ export class PanoViewer {
     for (const link of this.scene.links || []) {
       const el = document.createElement('div');
       el.className = 'pv-marker';
-      el.innerHTML = '<svg viewBox="-24 -24 48 48"><circle r="18" /></svg>';
+      // The visible ring, plus an invisible, larger ellipse that takes the
+      // pointer (resized in _placeMarkers so small circles stay easy to hit).
+      el.innerHTML = '<svg viewBox="-24 -24 48 48">' +
+        '<ellipse class="pv-hit" rx="22" ry="22" /><circle class="pv-ring" r="18" /></svg>';
+      el._hit = el.querySelector('.pv-hit');
       el.title = this.cfg.scenes[link.scene]?.title || link.scene;
       el._link = link;
+      // Nearer circles sit lower on screen and in front of farther ones.
+      el.style.zIndex = String(Math.round(10000 - (link.distance ?? 0) * 100));
       this.markerLayer.append(el);
       this.markers.push(el);
     }
@@ -801,6 +808,11 @@ export class PanoViewer {
       el.style.display = '';
       el.style.transform =
         `translate(${x}px, ${y}px) rotate(${angle}deg) scale(${size}, ${size * flatten})`;
+      // Hit area: a little beyond the ring, and never under MIN_HIT_PX in
+      // radius on screen however small or flattened the circle is drawn.
+      const unitPx = 56 / 48, minUnits = MIN_HIT_PX / unitPx;
+      el._hit.setAttribute('rx', Math.max(22, minUnits / size).toFixed(1));
+      el._hit.setAttribute('ry', Math.max(22, minUnits / (size * flatten)).toFixed(1));
     }
   }
 

@@ -11,7 +11,7 @@
     "maxHfov": 160
   },
   "projection": {
-    "fovStart": 90,
+    "fovStart": 80,
     "fovEnd": 140,
     "strength": 1,
     "stereoStart": 0,
@@ -28,7 +28,7 @@
     "end": 90,
     "highlightProtect": 0.9,
     "highlightStart": 0.9,
-    "highlightBlur": 1,
+    "highlightBlur": 0,
     "highlightEnd": 1
   },
   "navigation": {
