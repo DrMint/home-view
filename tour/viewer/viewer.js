@@ -341,6 +341,9 @@ export class PanoViewer {
     this.dirty = true;
     this.velocity = { yaw: 0, pitch: 0 };
 
+    // Effects that the debug panel can switch off.
+    this.effects = { vignette: true, projection: true };
+
     this._buildDom();
     this._initGl();
     this._bindInput();
@@ -469,9 +472,33 @@ export class PanoViewer {
     }
     c.append(this.canvas, this.markerLayer, this.compass, this.topRight, this.status);
     if (this.debug) {
+      // Bottom-left panel: live view values, then effect toggles.
+      const panel = document.createElement('div');
+      panel.className = 'pv-debug';
       this.debugBox = document.createElement('pre');
-      this.debugBox.className = 'pv-debug';
-      c.append(this.debugBox);
+      const toggles = document.createElement('div');
+      toggles.className = 'pv-debug-toggles';
+      const toggle = (key, label) => {
+        const row = document.createElement('label');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = this.effects[key];
+        box.addEventListener('change', () => {
+          this.effects[key] = box.checked;
+          this._clampView();   // projection changes the zoom limits
+          this.dirty = true;
+        });
+        row.append(box, ` ${label}`);
+        toggles.append(row);
+      };
+      toggle('vignette', 'Vignette');
+      toggle('projection', 'Dynamic projection');
+      // Using the panel must not drag the view or count as a tap.
+      for (const t of ['pointerdown', 'pointerup', 'dblclick', 'wheel']) {
+        panel.addEventListener(t, e => e.stopPropagation());
+      }
+      panel.append(this.debugBox, toggles);
+      c.append(panel);
     }
   }
 
@@ -606,6 +633,7 @@ export class PanoViewer {
   get aspect() { return this.width / this.height || 1; }
 
   _projD(vfov, aspect) {
+    if (!this.effects.projection) return 0;   // plain rectilinear
     const p = this.cfg.projection;
     const rectHfov = 2 * Math.atan(Math.tan((vfov * DEG) / 2) * aspect) / DEG;
     return p.strength * smoothstep(p.fovStart, p.fovEnd, rectHfov);
@@ -805,7 +833,8 @@ export class PanoViewer {
     gl.uniform1f(this.u.uD, f.d);
     gl.uniform1f(this.u.uS, f.s);
     const vg = this.cfg.vignette;
-    gl.uniform3f(this.u.uVignette, vg.strength, vg.start * DEG, vg.end * DEG);
+    gl.uniform3f(this.u.uVignette, this.effects.vignette ? vg.strength : 0,
+      vg.start * DEG, vg.end * DEG);
     gl.uniform4f(this.u.uVigLight, vg.highlightProtect, vg.highlightStart,
       vg.highlightEnd, vg.highlightBlur);
     gl.uniformMatrix3fv(this.u.uRot, false, f.rot);
