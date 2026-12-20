@@ -171,15 +171,19 @@ const dirFromYawPitch = (yaw, pitch) => [
 ];
 
 /**
- * Where the back of the device points, from a deviceorientation event.
+ * The view the device's camera has, from a deviceorientation event.
  *
  * alpha/beta/gamma follow the W3C spec (intrinsic Z-X'-Y'' rotation of the
  * device frame: x right, y up the screen, z out of the screen, relative to
- * east-north-up). The camera looks out of the back, along -z. Returns
- * heading (degrees clockwise, relative to whatever alpha 0 is) and pitch.
- * Looking straight up or down, the heading comes from the top edge of the
- * screen instead, so it stays stable there; `screenAngle` says which device
- * edge is currently the top (screen.orientation.angle).
+ * east-north-up). The camera looks out of the back, along -z, and the top
+ * of the picture is whichever device edge is the screen's top
+ * (`screenAngle`, from screen.orientation.angle).
+ *
+ * Returns heading (degrees clockwise, relative to whatever alpha 0 is),
+ * pitch, and roll (degrees the screen is turned counter-clockwise from
+ * level, which the picture must undo). Straight up or down, heading and roll
+ * describe the same motion; there the heading comes from the screen's top
+ * edge (roll then comes out near 0), so neither jitters.
  */
 export function deviceView(alpha, beta, gamma, screenAngle = 0) {
   const a = alpha * DEG, b = beta * DEG, g = gamma * DEG;
@@ -192,16 +196,29 @@ export function deviceView(alpha, beta, gamma, screenAngle = 0) {
     [-cb * sg, sb, cb * cg],
   ];
   const apply = v => R.map(r => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
-  const f = apply([0, 0, -1]);                       // view direction
   const t = screenAngle * DEG;
-  const u = apply([Math.sin(t), Math.cos(t), 0]);    // top of the screen
-  // Horizontal heading: the view direction, plus the screen top when
-  // looking down (or minus it when looking up), where the view is vertical.
-  const hx = f[0] - f[2] * u[0], hy = f[1] - f[2] * u[1];
-  return {
-    heading: Math.atan2(hx, hy) / DEG,
-    pitch: Math.asin(clamp(f[2], -1, 1)) / DEG,
-  };
+  const f = apply([0, 0, -1]);                          // view direction
+  const up = apply([Math.sin(t), Math.cos(t), 0]);      // top of the picture
+  const right = apply([Math.cos(t), -Math.sin(t), 0]);  // right of the picture
+
+  const pitch = Math.asin(clamp(f[2], -1, 1)) / DEG;
+  // Near vertical, hand heading over to the screen's top edge (pointing
+  // ahead when looking down, behind when looking up) and drop roll.
+  const w = smoothstep(70, 88, Math.abs(pitch));
+  const sign = f[2] < 0 ? 1 : -1;
+  const headF = Math.atan2(f[0], f[1]) / DEG;
+  const headU = Math.atan2(sign * up[0], sign * up[1]) / DEG;
+  const heading = headF + w * wrapDeg(headU - headF);
+
+  // Roll: the picture's right edge against the unrolled right and up of
+  // the view (heading, pitch). Measuring it against the blended heading
+  // makes roll absorb the blend, and it reaches 0 by itself at the poles.
+  const h = heading * DEG, p = pitch * DEG;
+  const r0 = [Math.cos(h), -Math.sin(h), 0];
+  const u0 = [-Math.sin(p) * Math.sin(h), -Math.sin(p) * Math.cos(h), Math.cos(p)];
+  const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const roll = Math.atan2(dot(right, u0), dot(right, r0)) / DEG;
+  return { heading, pitch, roll };
 }
 
 // ---------------------------------------------------------------------------
@@ -226,13 +243,16 @@ uniform mat3 uRot;      // camera -> world, image A
 uniform mat3 uRotB;     // camera -> world, image B
 uniform vec2 uAnchor;   // transition zoom centre, in NDC
 uniform vec2 uZoom;     // transition zoom factor for A and B
+uniform vec2 uRoll;     // cos, sin of the screen's roll (picture turned back by it)
 uniform vec3 uVignette; // strength, start angle, end angle (radians off-axis)
 uniform vec4 uVigLight; // highlight protection, start, end luminance, blur
 const float PI = 3.141592653589793;
 
 // See projInverse() in viewer.js for the maths.
 vec3 rayDir(float zoom) {
-  vec2 p = (uAnchor + (vNdc - uAnchor) / zoom) * uHalf;
+  vec2 q = (uAnchor + (vNdc - uAnchor) / zoom) * uHalf;
+  // Screen -> level image plane: the screen is turned by the roll.
+  vec2 p = vec2(uRoll.x * q.x - uRoll.y * q.y, uRoll.y * q.x + uRoll.x * q.y);
   float d = uD, s = uS, e = d + 1.0;
   float B = -2.0 * d * e, C = d * d - 1.0;
   float aS = dot(p, p) + e * e, aC = p.x * p.x + e * e;
@@ -378,6 +398,7 @@ export class PanoViewer {
 
     // Effects that the debug panel can switch off.
     this.effects = { vignette: true, projection: true };
+    this.roll = 0;   // degrees the screen is turned; only motion control sets it
 
     this._buildDom();
     this._initGl();
@@ -657,7 +678,7 @@ export class PanoViewer {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     gl.useProgram(prog);
     this.u = {};
-    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uS', 'uRot', 'uRotB', 'uAnchor', 'uZoom', 'uVignette', 'uVigLight']) {
+    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uS', 'uRot', 'uRotB', 'uAnchor', 'uZoom', 'uVignette', 'uVigLight', 'uRoll']) {
       this.u[n] = gl.getUniformLocation(prog, n);
     }
     gl.uniform1i(this.u.uTexA, 0);
@@ -787,6 +808,7 @@ export class PanoViewer {
       d: this._projD(this.vfov, this.aspect),
       s: this._projS(this.pitch),
       rot: rotationMatrix(this.yaw * DEG, this.pitch * DEG),
+      roll: [Math.cos(this.roll * DEG), Math.sin(this.roll * DEG)],
     };
   }
 
@@ -794,7 +816,9 @@ export class PanoViewer {
   _project(yaw, pitch, f = this._frame()) {
     const cam = mulMatT(f.rot, dirFromYawPitch(yaw * DEG, pitch * DEG));
     const p = projForward(cam[0], cam[1], cam[2], f.d, f.s);
-    return p && [p[0] / f.half[0], p[1] / f.half[1]];
+    if (!p) return null;
+    const [c, s] = f.roll;   // level image plane -> screen
+    return [(c * p[0] + s * p[1]) / f.half[0], (-s * p[0] + c * p[1]) / f.half[1]];
   }
 
   _screenToYawPitch(clientX, clientY) {
@@ -802,7 +826,8 @@ export class PanoViewer {
     const nx = ((clientX - r.left) / r.width) * 2 - 1;
     const ny = 1 - ((clientY - r.top) / r.height) * 2;
     const f = this._frame();
-    const cam = projInverse(nx * f.half[0], ny * f.half[1], f.d, f.s);
+    const qx = nx * f.half[0], qy = ny * f.half[1], [c, s] = f.roll;
+    const cam = projInverse(c * qx - s * qy, s * qx + c * qy, f.d, f.s);
     const [x, y, z] = mulMat(f.rot, cam);
     const len = Math.hypot(x, y, z);
     return { yaw: Math.atan2(x, z) / DEG, pitch: Math.asin(y / len) / DEG };
@@ -905,6 +930,12 @@ export class PanoViewer {
         yaw: this.yaw + wrapDeg(yaw - this.yaw) * e,
         pitch: this.pitch + (m.view.pitch - this.pitch) * e,
       });
+      this.roll += wrapDeg(m.view.roll - this.roll) * e;
+    } else if (this.roll) {
+      // Motion off: ease the picture back square to the screen.
+      this.roll *= Math.exp(-dt / 90);
+      if (Math.abs(this.roll) < 0.05) this.roll = 0;
+      this.dirty = true;
     }
     if (!this.dragging && (this.velocity.yaw || this.velocity.pitch)) {
       this.yaw += this.velocity.yaw * dt;
@@ -950,6 +981,7 @@ export class PanoViewer {
     gl.uniform2f(this.u.uHalf, f.half[0], f.half[1]);
     gl.uniform1f(this.u.uD, f.d);
     gl.uniform1f(this.u.uS, f.s);
+    gl.uniform2f(this.u.uRoll, f.roll[0], f.roll[1]);
     const vg = this.cfg.vignette;
     gl.uniform3f(this.u.uVignette, this.effects.vignette ? vg.strength : 0,
       vg.start * DEG, vg.end * DEG);
@@ -1160,7 +1192,7 @@ export class PanoViewer {
     this.debugBox.textContent =
       `scene  ${this.sceneId}\n` +
       `yaw    ${r(this.yaw)}\npitch  ${r(this.pitch)}\n` +
-      `vfov   ${r(this.vfov)}\nhfov   ${r(this.hfov)}\nproj d ${f.d.toFixed(2)} s ${f.s.toFixed(2)}\n` +
+      `roll   ${r(this.roll)}\nvfov   ${r(this.vfov)}\nhfov   ${r(this.hfov)}\nproj d ${f.d.toFixed(2)} s ${f.s.toFixed(2)}\n` +
       (this.lastClick ? `click  yaw ${r(this.lastClick.yaw)} pitch ${r(this.lastClick.pitch)}` : '');
   }
 
