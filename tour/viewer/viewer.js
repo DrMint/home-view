@@ -398,9 +398,11 @@ export class PanoViewer {
   get hfov() { return this._hfovFor(this.vfov, this.aspect); }
 
   setView({ yaw = this.yaw, pitch = this.pitch, vfov = this.vfov } = {}) {
-    this.yaw = wrapDeg(yaw);
-    this.pitch = pitch;
-    this.vfov = vfov;
+    // A non-finite value would stick (every later step builds on it) and
+    // break the whole picture, so it is ignored instead.
+    if (Number.isFinite(yaw)) this.yaw = wrapDeg(yaw);
+    if (Number.isFinite(pitch)) this.pitch = pitch;
+    if (Number.isFinite(vfov)) this.vfov = vfov;
     this._clampView();
     this.dirty = true;
   }
@@ -897,6 +899,7 @@ export class PanoViewer {
     if (this.motion?.on && this.motion.view) {
       // Ease towards the device's view: smooths sensor jitter without lag.
       const m = this.motion, e = 1 - Math.exp(-dt / 45);
+      if (!Number.isFinite(m.offset)) m.offset = this.yaw - m.view.heading;
       const yaw = m.view.heading + m.offset;
       this.setView({
         yaw: this.yaw + wrapDeg(yaw - this.yaw) * e,
@@ -1227,7 +1230,10 @@ export class PanoViewer {
       if (pointers.size > 0) {
         // Pinch ended with one finger left: continue as a drag from here.
         const [p] = pointers.values();
-        gesture = { x: p.x, y: p.y, yaw: this.yaw, pitch: this.pitch, moved: Infinity };
+        gesture = {
+          x: p.x, y: p.y, yaw: this.yaw, pitch: this.pitch, moved: Infinity,
+          motionOffset: this.motion?.offset ?? 0,
+        };
         samples = [];
         return;
       }
