@@ -1277,13 +1277,18 @@ export class PanoViewer {
         gesture.moved = Math.max(gesture.moved, Math.hypot(dx, dy));
         // Degrees per pixel at the centre of the view: the image follows the finger.
         const k = (2 * Math.tan((this.vfov * DEG) / 2)) / this.height / DEG;
+        // Read the drag in the picture's own level directions: when motion
+        // control turns the picture (roll), "sideways in the room" is no
+        // longer sideways on the screen. Screen y grows downwards.
+        const c = Math.cos(this.roll * DEG), sn = Math.sin(this.roll * DEG);
+        const side = dx * c + dy * sn, down = -dx * sn + dy * c;
         if (this.motion?.on) {
-          // With motion control, a horizontal drag re-aims which way is
+          // With motion control, a sideways drag re-aims which way is
           // "ahead"; the pitch keeps following the device.
-          this.motion.offset = gesture.motionOffset - dx * k;
+          this.motion.offset = gesture.motionOffset - side * k;
           return;
         }
-        this.setView({ yaw: gesture.yaw - dx * k, pitch: gesture.pitch + dy * k });
+        this.setView({ yaw: gesture.yaw - side * k, pitch: gesture.pitch + down * k });
         samples.push({ t: e.timeStamp, yaw: this.yaw, pitch: this.pitch });
         while (samples.length > 2 && e.timeStamp - samples[0].t > 80) samples.shift();
       }
