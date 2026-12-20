@@ -51,8 +51,12 @@ const DEFAULTS = {
     // first scene's panorama, as Pannellum's northOffset. Other scenes are
     // corrected by their camera heading relative to the first scene.
     northOffset: 0,
-    width: 240,         // CSS px at scale 1
-    scale: 1,           // size multiplier for the whole compass
+    width: 240,         // CSS px at overlay scale 1
+  },
+  overlay: {
+    scale: 1,           // size multiplier for compass, zoom gauge and button
+    zoom: true,         // camcorder-style zoom gauge, top right
+    fullscreen: true,   // fullscreen toggle, far top right (if supported)
   },
   vignette: {
     // Darkening by angle away from the view direction, so it only shows when
@@ -426,7 +430,44 @@ export class PanoViewer {
     this.compass = document.createElement('canvas');
     this.compass.className = 'pv-compass';
     this.compass.hidden = !this.cfg.compass.show;
-    c.append(this.canvas, this.markerLayer, this.compass, this.status);
+
+    // Top-right group: zoom gauge, then the fullscreen toggle.
+    this.topRight = document.createElement('div');
+    this.topRight.className = 'pv-topright';
+    this.zoomGauge = document.createElement('canvas');
+    this.zoomGauge.className = 'pv-zoom';
+    this.zoomGauge.hidden = !this.cfg.overlay.zoom;
+    this.topRight.append(this.zoomGauge);
+    const fsTarget = this.container;
+    const canFullscreen = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+    if (this.cfg.overlay.fullscreen && canFullscreen) {
+      const btn = document.createElement('button');
+      btn.className = 'pv-fullscreen';
+      btn.type = 'button';
+      const icon = enter => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${enter
+        ? 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'
+        : 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5'}" /></svg>`;
+      const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+      const update = () => {
+        const on = fsElement() === fsTarget;
+        btn.innerHTML = icon(!on);
+        btn.title = btn.ariaLabel = on ? 'Exit fullscreen' : 'Fullscreen';
+      };
+      // Keep the button's clicks away from the viewer's drag / tap handling.
+      for (const t of ['pointerdown', 'pointerup', 'dblclick']) {
+        btn.addEventListener(t, e => e.stopPropagation());
+      }
+      btn.addEventListener('click', () => {
+        btn.blur(); // so a later Space press walks instead of re-toggling
+        if (fsElement()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        else (fsTarget.requestFullscreen || fsTarget.webkitRequestFullscreen).call(fsTarget);
+      });
+      document.addEventListener('fullscreenchange', update);
+      document.addEventListener('webkitfullscreenchange', update);
+      update();
+      this.topRight.append(btn);
+    }
+    c.append(this.canvas, this.markerLayer, this.compass, this.topRight, this.status);
     if (this.debug) {
       this.debugBox = document.createElement('pre');
       this.debugBox.className = 'pv-debug';
@@ -682,14 +723,25 @@ export class PanoViewer {
     this.height = this.container.clientHeight;
     this.canvas.width = Math.max(1, Math.round(this.width * dpr));
     this.canvas.height = Math.max(1, Math.round(this.height * dpr));
-    const k = this.cfg.compass.scale;
+    // Overlays are drawn in scale-1 units; overlayPx maps them to device px.
+    const k = this.cfg.overlay.scale;
+    this.overlayPx = dpr * k;
+    const size = (cv, w, h) => {
+      cv.style.width = `${w}px`;
+      cv.style.height = `${h}px`;
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+    };
     const cw = Math.min(this.cfg.compass.width * k, this.width - 24), ch = 34 * k;
-    this.compass.style.width = `${cw}px`;
-    this.compass.style.height = `${ch}px`;
-    this.compass.width = Math.round(cw * dpr);
-    this.compass.height = Math.round(ch * dpr);
-    // Drawing happens in scale-1 units; this maps them to device pixels.
-    this.compassPx = dpr * k;
+    size(this.compass, cw, ch);
+    size(this.zoomGauge, 130 * k, ch);
+    this.container.style.setProperty('--pv-scale', k);
+    // If the compass and the top-right group would collide, drop the group
+    // below the compass.
+    const groupW = this.topRight.getBoundingClientRect().width || 180 * k;
+    const compassShown = this.cfg.compass.show;
+    this.topRight.classList.toggle('pv-below',
+      compassShown && (this.width - cw) / 2 < groupW + 24);
     // The vfov (perceived zoom) is kept; only the limits move with the shape.
     this._clampView();
     this.dirty = true;
@@ -773,6 +825,7 @@ export class PanoViewer {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (t === null) this._placeMarkers(f);
     if (this.cfg.compass.show) this._drawCompass();
+    if (this.cfg.overlay.zoom) this._drawZoomGauge();
     if (this.debugBox) this._updateDebug(f);
   }
 
@@ -830,7 +883,7 @@ export class PanoViewer {
    */
   _drawCompass() {
     const cv = this.compass, ctx = cv.getContext('2d');
-    const px = this.compassPx, w = cv.width / px, h = cv.height / px;
+    const px = this.overlayPx, w = cv.width / px, h = cv.height / px;
     ctx.setTransform(px, 0, 0, px, 0, 0);
     ctx.clearRect(0, 0, w, h);
     const r = w / 2 - 6, cx = w / 2, base = h - 4;
@@ -876,6 +929,68 @@ export class PanoViewer {
     ctx.lineTo(cx, 5);
     ctx.closePath();
     ctx.fill();
+  }
+
+  /**
+   * Camcorder-style zoom gauge in the compass's style: W ... T with
+   * graduations, a bar filled up to the current zoom, a pointer on top and
+   * the zoom factor under it. 1x is fully zoomed out for this window shape;
+   * the scale is logarithmic, like the zoom itself.
+   */
+  _drawZoomGauge() {
+    const cv = this.zoomGauge, ctx = cv.getContext('2d');
+    const px = this.overlayPx, w = cv.width / px, h = cv.height / px;
+    ctx.setTransform(px, 0, 0, px, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const [lo, hi] = this._vfovBounds();
+    const tan = v => Math.tan((v * DEG) / 2);
+    const maxZoom = tan(hi) / tan(lo), zoom = tan(hi) / tan(this.vfov);
+    const f = maxZoom > 1 ? clamp(Math.log(zoom) / Math.log(maxZoom), 0, 1) : 0;
+    const base = h - 4, x0 = 20, x1 = w - 20, x = lerp(x0, x1, f);
+
+    ctx.lineCap = 'round';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+    ctx.shadowBlur = 3;
+    // Graduations.
+    const n = 20;
+    for (let i = 0; i <= n; i++) {
+      const tx = lerp(x0, x1, i / n), major = i % 5 === 0;
+      ctx.strokeStyle = `rgba(255, 255, 255, ${major ? 0.85 : 0.55})`;
+      ctx.lineWidth = major ? 1.6 : 1.1;
+      ctx.beginPath();
+      ctx.moveTo(tx, base);
+      ctx.lineTo(tx, base - (major ? 7 : 4));
+      ctx.stroke();
+    }
+    // Rail: bright up to the current zoom, dim beyond.
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.beginPath();
+    ctx.moveTo(x0, base);
+    ctx.lineTo(x, base);
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+    ctx.beginPath();
+    ctx.moveTo(x, base);
+    ctx.lineTo(x1, base);
+    ctx.stroke();
+    // W / T ends.
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.font = '600 11px system-ui, sans-serif';
+    ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'center';
+    ctx.fillText('W', 8, base);
+    ctx.fillText('T', w - 8, base);
+    // Pointer and readout, like the compass's centre mark.
+    ctx.beginPath();
+    ctx.moveTo(x - 4, 0);
+    ctx.lineTo(x + 4, 0);
+    ctx.lineTo(x, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = '500 10px system-ui, sans-serif';
+    ctx.fillText(`${zoom.toFixed(1)}\u00d7`, clamp(x, x0 + 8, x1 - 8), base - 12);
   }
 
   _highlightAt(clientX, clientY) {
@@ -1008,7 +1123,7 @@ export class PanoViewer {
     window.addEventListener('keydown', e => {
       if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key;
-      if (k === ' ') {
+      if (k === ' ' && !(e.target instanceof HTMLButtonElement)) {
         // Move towards where the view is pointing, as a double-click at the
         // centre would. Holding Space keeps walking: repeats are ignored
         // while a transition runs, so the next one starts when it ends.

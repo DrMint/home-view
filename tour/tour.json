@@ -19,8 +19,12 @@
   },
   "compass": {
     "show": true,
-    "northOffset": -137.4,
-    "scale": 1.2
+    "northOffset": -137.4
+  },
+  "overlay": {
+    "scale": 1.2,
+    "zoom": true,
+    "fullscreen": true
   },
   "vignette": {
     "strength": 1,
