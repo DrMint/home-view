@@ -17,6 +17,11 @@
     "stereoStart": 0,
     "stereoEnd": 90
   },
+  "vignette": {
+    "strength": 1,
+    "start": 50,
+    "end": 100
+  },
   "navigation": {
     "tolerance": 35,
     "duration": 800,
@@ -70,6 +75,7 @@
       "panorama": "panoramas/living-room-1.jpg",
       "links": [
         { "scene": "living-room-2", "yaw": -6 },
+        { "scene": "living-room-3", "yaw": -40 },
         { "scene": "entryway-3", "yaw": 180 }
       ]
     },
@@ -83,6 +89,7 @@
     "living-room-3": {
       "panorama": "panoramas/living-room-3.jpg",
       "links": [
+        { "scene": "living-room-1", "yaw": 145 },
         { "scene": "living-room-2", "yaw": 110 },
         { "scene": "living-room-4", "yaw": -64 }
       ]

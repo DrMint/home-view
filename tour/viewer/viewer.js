@@ -44,6 +44,13 @@ const DEFAULTS = {
     stereoStart: 0,
     stereoEnd: 90,
   },
+  vignette: {
+    // Darkening by angle away from the view direction, so it only shows when
+    // zoomed out far enough for those angles to be on screen.
+    strength: 0.55,     // 0 = off, 1 = black at `end`
+    start: 45,          // degrees off-axis where darkening begins
+    end: 100,           // degrees off-axis where it reaches full strength
+  },
   navigation: {
     tolerance: 35,       // max yaw distance (deg) between a click and a link
     duration: 800,       // transition length (ms)
@@ -156,6 +163,7 @@ uniform float uS;       // projection shape (0 = Panini, 1 = stereographic)
 uniform mat3 uRot;      // camera -> world
 uniform vec2 uAnchor;   // transition zoom centre, in NDC
 uniform vec2 uZoom;     // transition zoom factor for A and B
+uniform vec3 uVignette; // strength, start angle, end angle (radians off-axis)
 const float PI = 3.141592653589793;
 
 // See projInverse() in viewer.js for the maths.
@@ -178,7 +186,7 @@ vec3 rayDir(float zoom) {
     }
     t = 0.5 * (lo + hi);
   }
-  return normalize(uRot * vec3(t * p, t * e - d));
+  return normalize(vec3(t * p, t * e - d));   // camera space
 }
 
 vec3 samplePano(sampler2D tex, vec3 dir) {
@@ -194,8 +202,15 @@ vec3 samplePano(sampler2D tex, vec3 dir) {
 }
 
 void main() {
-  vec3 col = samplePano(uTexA, rayDir(uZoom.x));
-  if (uMix > 0.0) col = mix(col, samplePano(uTexB, rayDir(uZoom.y)), uMix);
+  vec3 rayA = rayDir(uZoom.x);
+  vec3 col = samplePano(uTexA, uRot * rayA);
+  if (uMix > 0.0) col = mix(col, samplePano(uTexB, uRot * rayDir(uZoom.y)), uMix);
+  // Vignette by angle away from the view axis: invisible when zoomed in,
+  // stronger as wider angles come on screen. Measured on the un-zoomed ray
+  // so the transition's fly-in does not shrink it.
+  vec3 rayV = uZoom.x == 1.0 ? rayA : rayDir(1.0);
+  float off = acos(clamp(rayV.z, -1.0, 1.0));
+  col *= 1.0 - uVignette.x * smoothstep(uVignette.y, uVignette.z, off);
   outColor = vec4(col, 1.0);
 }`;
 
@@ -362,7 +377,7 @@ export class PanoViewer {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     gl.useProgram(prog);
     this.u = {};
-    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uS', 'uRot', 'uAnchor', 'uZoom']) {
+    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uS', 'uRot', 'uAnchor', 'uZoom', 'uVignette']) {
       this.u[n] = gl.getUniformLocation(prog, n);
     }
     gl.uniform1i(this.u.uTexA, 0);
@@ -589,6 +604,8 @@ export class PanoViewer {
     gl.uniform2f(this.u.uHalf, f.half[0], f.half[1]);
     gl.uniform1f(this.u.uD, f.d);
     gl.uniform1f(this.u.uS, f.s);
+    const vg = this.cfg.vignette;
+    gl.uniform3f(this.u.uVignette, vg.strength, vg.start * DEG, vg.end * DEG);
     gl.uniformMatrix3fv(this.u.uRot, false, f.rot);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texA);
