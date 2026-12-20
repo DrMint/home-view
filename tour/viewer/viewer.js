@@ -31,13 +31,18 @@ const DEFAULTS = {
     minPitch: -90,
     maxPitch: 90,
   },
-  panini: {
-    // Panini strength d (0 = rectilinear, 1 = full Panini) ramps from 0 to
-    // `strength` while the would-be rectilinear horizontal FOV goes from
-    // `start` to `end` degrees.
-    start: 90,
-    end: 140,
+  projection: {
+    // Projection strength d (0 = rectilinear, 1 = full Panini / stereographic)
+    // ramps from 0 to `strength` while the would-be rectilinear horizontal FOV
+    // goes from `fovStart` to `fovEnd` degrees.
+    fovStart: 90,
+    fovEnd: 140,
     strength: 1,
+    // Shape s: Panini (cylinder, keeps verticals straight) at the horizon,
+    // stereographic (sphere, rotationally symmetric) when looking straight up
+    // or down. s ramps 0 -> 1 while |pitch| goes from stereoStart to stereoEnd.
+    stereoStart: 0,
+    stereoEnd: 90,
   },
   navigation: {
     tolerance: 35,       // max yaw distance (deg) between a click and a link
@@ -51,22 +56,55 @@ const DEFAULTS = {
 // ---------------------------------------------------------------------------
 // Projection math (mirrors the shader)
 
-// Panini plane (x, y) -> un-normalised camera-space ray (x right, y up, z fwd).
-function paniniInverse(x, y, d) {
-  const k = (x * x) / ((d + 1) * (d + 1));
-  const c = (-k * d + Math.sqrt(k * (1 - d * d) + 1)) / (k + 1);
-  const S = (d + 1) / (d + c);
-  return [x, y, S * c];
+// One family covers every projection used here. Rays from the panorama centre
+// hit a surface, which is then seen by an eye placed `d` behind the centre
+// (eye at z = -d, image plane scaled so the centre has unit magnification):
+//
+//   surface   s ln|v| + (1 - s) ln sqrt(x² + z²) = 0
+//     s = 0 : the vertical cylinder x² + z² = 1  -> general Panini
+//     s = 1 : the unit sphere                    -> general perspective
+//                                                   (d = 1: stereographic)
+//   d = 0 gives the rectilinear projection whatever s is.
+//
+// Every member keeps lines through the view centre straight, has scale 1 at
+// the centre and shows the same horizontal FOV (the horizon row lies on both
+// the cylinder and the sphere), so s can change with pitch without the zoom
+// or the horizontal limits moving.
+
+// Image plane (x, y) -> camera-space point on the surface (x right, y up, z fwd).
+function projInverse(x, y, d, s) {
+  // Points on the eye ray: v(t) = (t x, t y, t (d + 1) - d).
+  const e = d + 1, B = -2 * d * e, C = d * d - 1;
+  const root = A => (-B + Math.sqrt(B * B - 4 * A * C)) / (2 * A);
+  const tS = root(x * x + y * y + e * e);   // hits the sphere
+  const tC = root(x * x + e * e);           // hits the cylinder
+  let t;
+  if (s >= 1) t = tS;
+  else if (s <= 0) t = tC;
+  else {
+    // The blended surface lies between the two: g(tS) <= 0 <= g(tC).
+    let lo = tS, hi = tC;
+    for (let i = 0; i < 30; i++) {
+      t = (lo + hi) / 2;
+      const z = t * e - d;
+      const g = s * Math.log(t * t * (x * x + y * y) + z * z) +
+        (1 - s) * Math.log(Math.max(1e-12, t * t * x * x + z * z));
+      if (g < 0) lo = t; else hi = t;
+    }
+  }
+  return [t * x, t * y, t * e - d];
 }
 
-// Camera-space ray -> Panini plane, or null when it cannot be shown.
-function paniniForward(X, Y, Z, d) {
-  const r = Math.hypot(X, Z);
-  if (r < 1e-9) return null;
-  const c = Z / r;
-  if (d + c < 1e-4) return null;
-  const S = (d + 1) / (d + c);
-  return [(S * X) / r, (S * Y) / r];
+// Camera-space ray -> image plane, or null when it cannot be shown.
+function projForward(X, Y, Z, d, s) {
+  const len = Math.hypot(X, Y, Z);
+  const r = Math.hypot(X, Z) / len;
+  if (s < 1 && r < 1e-6) return null;
+  const k = Math.pow(r, s - 1) / len;       // scale the unit ray onto the surface
+  const z = Z * k;
+  if (d + z < 1e-4) return null;
+  const m = (d + 1) / (d + z);
+  return [m * X * k, m * Y * k];
 }
 
 // Rotation camera -> world for a given yaw / pitch (radians). Column-major.
@@ -112,19 +150,34 @@ uniform sampler2D uTexA;
 uniform sampler2D uTexB;
 uniform float uMix;     // 0: only A, 1: only B
 uniform vec2 uHalf;     // half extent of the Panini plane (x, y)
-uniform float uD;       // Panini strength
+uniform float uD;       // projection strength (0 = rectilinear)
+uniform float uS;       // projection shape (0 = Panini, 1 = stereographic)
 uniform mat3 uRot;      // camera -> world
 uniform vec2 uAnchor;   // transition zoom centre, in NDC
 uniform vec2 uZoom;     // transition zoom factor for A and B
 const float PI = 3.141592653589793;
 
+// See projInverse() in viewer.js for the maths.
 vec3 rayDir(float zoom) {
   vec2 p = (uAnchor + (vNdc - uAnchor) / zoom) * uHalf;
-  float d = uD;
-  float k = p.x * p.x / ((d + 1.0) * (d + 1.0));
-  float c = (-k * d + sqrt(k * (1.0 - d * d) + 1.0)) / (k + 1.0);
-  float S = (d + 1.0) / (d + c);
-  return normalize(uRot * vec3(p.x, p.y, S * c));
+  float d = uD, s = uS, e = d + 1.0;
+  float B = -2.0 * d * e, C = d * d - 1.0;
+  float aS = dot(p, p) + e * e, aC = p.x * p.x + e * e;
+  float tS = (-B + sqrt(B * B - 4.0 * aS * C)) / (2.0 * aS);
+  float tC = (-B + sqrt(B * B - 4.0 * aC * C)) / (2.0 * aC);
+  float t = s >= 1.0 ? tS : tC;
+  if (s > 0.0 && s < 1.0) {
+    float lo = tS, hi = tC;
+    for (int i = 0; i < 16; i++) {
+      t = 0.5 * (lo + hi);
+      float z = t * e - d;
+      float g = s * log(t * t * dot(p, p) + z * z) +
+        (1.0 - s) * log(max(1e-12, t * t * p.x * p.x + z * z));
+      if (g < 0.0) lo = t; else hi = t;
+    }
+    t = 0.5 * (lo + hi);
+  }
+  return normalize(uRot * vec3(t * p, t * e - d));
 }
 
 vec3 samplePano(sampler2D tex, vec3 dir) {
@@ -308,7 +361,7 @@ export class PanoViewer {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     gl.useProgram(prog);
     this.u = {};
-    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uRot', 'uAnchor', 'uZoom']) {
+    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uS', 'uRot', 'uAnchor', 'uZoom']) {
       this.u[n] = gl.getUniformLocation(prog, n);
     }
     gl.uniform1i(this.u.uTexA, 0);
@@ -389,15 +442,21 @@ export class PanoViewer {
 
   get aspect() { return this.width / this.height || 1; }
 
-  _paniniD(vfov, aspect) {
-    const p = this.cfg.panini;
+  _projD(vfov, aspect) {
+    const p = this.cfg.projection;
     const rectHfov = 2 * Math.atan(Math.tan((vfov * DEG) / 2) * aspect) / DEG;
-    return p.strength * smoothstep(p.start, p.end, rectHfov);
+    return p.strength * smoothstep(p.fovStart, p.fovEnd, rectHfov);
+  }
+
+  _projS(pitch) {
+    const p = this.cfg.projection;
+    return smoothstep(p.stereoStart, p.stereoEnd, Math.abs(pitch));
   }
 
   _hfovFor(vfov, aspect) {
     const x = Math.tan((vfov * DEG) / 2) * aspect;
-    const [X, , Z] = paniniInverse(x, 0, this._paniniD(vfov, aspect));
+    // The horizon row is the same for every shape s, so s = 0 is exact.
+    const [X, , Z] = projInverse(x, 0, this._projD(vfov, aspect), 0);
     return (2 * Math.atan2(X, Z)) / DEG;
   }
 
@@ -428,7 +487,8 @@ export class PanoViewer {
     const ymax = Math.tan((this.vfov * DEG) / 2);
     return {
       half: [ymax * this.aspect, ymax],
-      d: this._paniniD(this.vfov, this.aspect),
+      d: this._projD(this.vfov, this.aspect),
+      s: this._projS(this.pitch),
       rot: rotationMatrix(this.yaw * DEG, this.pitch * DEG),
     };
   }
@@ -436,7 +496,7 @@ export class PanoViewer {
   /** World yaw/pitch (deg) -> NDC, or null if not displayable. */
   _project(yaw, pitch, f = this._frame()) {
     const cam = mulMatT(f.rot, dirFromYawPitch(yaw * DEG, pitch * DEG));
-    const p = paniniForward(cam[0], cam[1], cam[2], f.d);
+    const p = projForward(cam[0], cam[1], cam[2], f.d, f.s);
     return p && [p[0] / f.half[0], p[1] / f.half[1]];
   }
 
@@ -445,7 +505,7 @@ export class PanoViewer {
     const nx = ((clientX - r.left) / r.width) * 2 - 1;
     const ny = 1 - ((clientY - r.top) / r.height) * 2;
     const f = this._frame();
-    const cam = paniniInverse(nx * f.half[0], ny * f.half[1], f.d);
+    const cam = projInverse(nx * f.half[0], ny * f.half[1], f.d, f.s);
     const [x, y, z] = mulMat(f.rot, cam);
     const len = Math.hypot(x, y, z);
     return { yaw: Math.atan2(x, z) / DEG, pitch: Math.asin(y / len) / DEG };
@@ -526,6 +586,7 @@ export class PanoViewer {
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.uniform2f(this.u.uHalf, f.half[0], f.half[1]);
     gl.uniform1f(this.u.uD, f.d);
+    gl.uniform1f(this.u.uS, f.s);
     gl.uniformMatrix3fv(this.u.uRot, false, f.rot);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texA);
@@ -585,7 +646,7 @@ export class PanoViewer {
     this.debugBox.textContent =
       `scene  ${this.sceneId}\n` +
       `yaw    ${r(this.yaw)}\npitch  ${r(this.pitch)}\n` +
-      `vfov   ${r(this.vfov)}\nhfov   ${r(this.hfov)}\npanini ${f.d.toFixed(2)}\n` +
+      `vfov   ${r(this.vfov)}\nhfov   ${r(this.hfov)}\nproj d ${f.d.toFixed(2)} s ${f.s.toFixed(2)}\n` +
       (this.lastClick ? `click  yaw ${r(this.lastClick.yaw)} pitch ${r(this.lastClick.pitch)}` : '');
   }
 

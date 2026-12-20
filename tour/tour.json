@@ -10,10 +10,12 @@
     "maxVfov": 100,
     "maxHfov": 160
   },
-  "panini": {
-    "start": 90,
-    "end": 140,
-    "strength": 1
+  "projection": {
+    "fovStart": 90,
+    "fovEnd": 140,
+    "strength": 1,
+    "stereoStart": 0,
+    "stereoEnd": 90
   },
   "navigation": {
     "tolerance": 35,
