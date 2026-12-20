@@ -56,6 +56,14 @@
   stroke: #fff;
 }
 
+.pv-compass {
+  position: absolute;
+  top: max(18px, calc(env(safe-area-inset-top) + 8px));
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
 .pv-status {
   position: absolute;
   left: 50%;

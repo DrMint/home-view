@@ -44,6 +44,15 @@ const DEFAULTS = {
     stereoStart: 0,
     stereoEnd: 90,
   },
+  compass: {
+    show: true,
+    // Compass bearing (degrees clockwise from north) of the centre of the
+    // first scene's panorama, as Pannellum's northOffset. Other scenes are
+    // corrected by their camera heading relative to the first scene.
+    northOffset: 0,
+    width: 240,         // CSS px at scale 1
+    scale: 1,           // size multiplier for the whole compass
+  },
   vignette: {
     // Darkening by angle away from the view direction, so it only shows when
     // zoomed out far enough for those angles to be on screen.
@@ -390,7 +399,10 @@ export class PanoViewer {
     this.status = document.createElement('div');
     this.status.className = 'pv-status';
     this.status.textContent = 'Loading…';
-    c.append(this.canvas, this.markerLayer, this.status);
+    this.compass = document.createElement('canvas');
+    this.compass.className = 'pv-compass';
+    this.compass.hidden = !this.cfg.compass.show;
+    c.append(this.canvas, this.markerLayer, this.compass, this.status);
     if (this.debug) {
       this.debugBox = document.createElement('pre');
       this.debugBox.className = 'pv-debug';
@@ -640,6 +652,14 @@ export class PanoViewer {
     this.height = this.container.clientHeight;
     this.canvas.width = Math.max(1, Math.round(this.width * dpr));
     this.canvas.height = Math.max(1, Math.round(this.height * dpr));
+    const k = this.cfg.compass.scale;
+    const cw = Math.min(this.cfg.compass.width * k, this.width - 24), ch = 34 * k;
+    this.compass.style.width = `${cw}px`;
+    this.compass.style.height = `${ch}px`;
+    this.compass.width = Math.round(cw * dpr);
+    this.compass.height = Math.round(ch * dpr);
+    // Drawing happens in scale-1 units; this maps them to device pixels.
+    this.compassPx = dpr * k;
     // The vfov (perceived zoom) is kept; only the limits move with the shape.
     this._clampView();
     this.dirty = true;
@@ -720,6 +740,7 @@ export class PanoViewer {
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (t === null) this._placeMarkers(f);
+    if (this.cfg.compass.show) this._drawCompass();
     if (this.debugBox) this._updateDebug(f);
   }
 
@@ -756,6 +777,68 @@ export class PanoViewer {
       el.style.transform =
         `translate(${x}px, ${y}px) rotate(${angle}deg) scale(${size}, ${size * flatten})`;
     }
+  }
+
+  /** Compass bearing of the view direction, degrees clockwise from north. */
+  get bearing() {
+    const first = this.cfg.scenes[this.cfg.firstScene];
+    const turn = (this.scene?.heading ?? 0) - (first?.heading ?? 0);
+    return wrapDeg(this.cfg.compass.northOffset - turn + this.yaw);
+  }
+
+  /**
+   * A drum seen from the side: graduations every 10 degrees on its front
+   * half, spaced by sin() and fading towards the edges, labels for the
+   * cardinal and intercardinal directions, and a mark at the centre.
+   */
+  _drawCompass() {
+    const cv = this.compass, ctx = cv.getContext('2d');
+    const px = this.compassPx, w = cv.width / px, h = cv.height / px;
+    ctx.setTransform(px, 0, 0, px, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const r = w / 2 - 6, cx = w / 2, base = h - 4;
+    const bearing = this.bearing;
+    ctx.lineCap = 'round';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+    ctx.shadowBlur = 3;
+    const names = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
+    for (let a = 0; a < 360; a += 5) {
+      const rel = wrapDeg(a - bearing) * DEG;
+      if (Math.abs(rel) >= Math.PI / 2) continue;
+      const x = cx + r * Math.sin(rel);
+      const depth = Math.cos(rel);                // 1 facing us, 0 at the edges
+      const alpha = Math.pow(depth, 1.5);
+      const cardinal = a % 90 === 0, label = names[a];
+      if (a % 10 === 0) {
+        const len = cardinal ? 9 : a % 30 === 0 ? 7 : 4;
+        ctx.strokeStyle = `rgba(255, 255, 255, ${0.85 * alpha})`;
+        ctx.lineWidth = cardinal ? 2 : 1.2;
+        ctx.beginPath();
+        ctx.moveTo(x, base);
+        ctx.lineTo(x, base - len * (0.6 + 0.4 * depth));
+        ctx.stroke();
+      }
+      if (label) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+        ctx.font = `${cardinal ? 600 : 500} ${cardinal ? 12 : 10}px system-ui, sans-serif`;
+        // Narrower letters towards the edges, as on a turning drum.
+        ctx.save();
+        ctx.translate(x, base - 12);
+        ctx.scale(0.4 + 0.6 * depth, 1);
+        ctx.fillText(label, 0, 0);
+        ctx.restore();
+      }
+    }
+    // Centre mark.
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.beginPath();
+    ctx.moveTo(cx - 4, 0);
+    ctx.lineTo(cx + 4, 0);
+    ctx.lineTo(cx, 5);
+    ctx.closePath();
+    ctx.fill();
   }
 
   _highlightAt(clientX, clientY) {

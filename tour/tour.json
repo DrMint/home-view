@@ -17,6 +17,11 @@
     "stereoStart": 0,
     "stereoEnd": 90
   },
+  "compass": {
+    "show": true,
+    "northOffset": -137.4,
+    "scale": 1.2
+  },
   "vignette": {
     "strength": 1,
     "start": 50,
