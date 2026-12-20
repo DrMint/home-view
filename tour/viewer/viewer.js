@@ -1,0 +1,731 @@
+// Minimal equirectangular 360 viewer.
+//
+// - WebGL2, one full-screen triangle; every pixel is ray-cast into the
+//   equirectangular image, so there is no sphere mesh and no seam.
+// - General Panini projection whose strength rises with the field of view,
+//   to remove the "tunnel" stretching of rectilinear views when zoomed out.
+// - The zoom is defined on the vertical axis (vfov), so a phone in portrait and
+//   a wide monitor show the same "zoom"; limits are recomputed per aspect ratio.
+// - Street View-like navigation: double-click / double-tap anywhere and the
+//   viewer moves to the linked panorama whose yaw is closest to that direction.
+//
+// Conventions (same as Pannellum, so yaws carry over): yaw 0 is the centre of
+// the image, yaw grows to the right, pitch grows upwards, all in degrees.
+
+const DEG = Math.PI / 180;
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const wrapDeg = a => ((((a + 180) % 360) + 360) % 360) - 180;
+const easeInOut = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+const DEFAULTS = {
+  view: { yaw: 0, pitch: 0, vfov: 75 },
+  limits: {
+    minVfov: 40,        // most zoomed in (vertical degrees)
+    maxVfov: 100,       // most zoomed out (vertical degrees)
+    maxHfov: 160,       // the horizontal field of view never exceeds this
+    minPitch: -90,
+    maxPitch: 90,
+  },
+  panini: {
+    // Panini strength d (0 = rectilinear, 1 = full Panini) ramps from 0 to
+    // `strength` while the would-be rectilinear horizontal FOV goes from
+    // `start` to `end` degrees.
+    start: 90,
+    end: 140,
+    strength: 1,
+  },
+  navigation: {
+    tolerance: 35,       // max yaw distance (deg) between a click and a link
+    duration: 800,       // transition length (ms)
+    zoom: 1.6,           // how much the view "flies" forward during a transition
+    arrows: true,        // draw direction arrows on the floor
+    arrowPitch: -35,     // where the arrows sit (deg), raised if off-screen
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Projection math (mirrors the shader)
+
+// Panini plane (x, y) -> un-normalised camera-space ray (x right, y up, z fwd).
+function paniniInverse(x, y, d) {
+  const k = (x * x) / ((d + 1) * (d + 1));
+  const c = (-k * d + Math.sqrt(k * (1 - d * d) + 1)) / (k + 1);
+  const S = (d + 1) / (d + c);
+  return [x, y, S * c];
+}
+
+// Camera-space ray -> Panini plane, or null when it cannot be shown.
+function paniniForward(X, Y, Z, d) {
+  const r = Math.hypot(X, Z);
+  if (r < 1e-9) return null;
+  const c = Z / r;
+  if (d + c < 1e-4) return null;
+  const S = (d + 1) / (d + c);
+  return [(S * X) / r, (S * Y) / r];
+}
+
+// Rotation camera -> world for a given yaw / pitch (radians). Column-major.
+function rotationMatrix(yaw, pitch) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  // R = Ry(yaw) * Rx(pitch)
+  return [
+    cy, 0, -sy,                       // column 0: camera right
+    -sy * sp, cp, -cy * sp,           // column 1: camera up
+    sy * cp, sp, cy * cp,             // column 2: camera forward
+  ];
+}
+const mulMat = (m, v) => [
+  m[0] * v[0] + m[3] * v[1] + m[6] * v[2],
+  m[1] * v[0] + m[4] * v[1] + m[7] * v[2],
+  m[2] * v[0] + m[5] * v[1] + m[8] * v[2],
+];
+const mulMatT = (m, v) => [
+  m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+  m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+  m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+];
+const dirFromYawPitch = (yaw, pitch) => [
+  Math.cos(pitch) * Math.sin(yaw),
+  Math.sin(pitch),
+  Math.cos(pitch) * Math.cos(yaw),
+];
+
+// ---------------------------------------------------------------------------
+// Shaders
+
+const VERT = `#version 300 es
+in vec2 aPos;
+out vec2 vNdc;
+void main() { vNdc = aPos; gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+const FRAG = `#version 300 es
+precision highp float;
+in vec2 vNdc;
+out vec4 outColor;
+uniform sampler2D uTexA;
+uniform sampler2D uTexB;
+uniform float uMix;     // 0: only A, 1: only B
+uniform vec2 uHalf;     // half extent of the Panini plane (x, y)
+uniform float uD;       // Panini strength
+uniform mat3 uRot;      // camera -> world
+uniform vec2 uAnchor;   // transition zoom centre, in NDC
+uniform vec2 uZoom;     // transition zoom factor for A and B
+const float PI = 3.141592653589793;
+
+vec3 rayDir(float zoom) {
+  vec2 p = (uAnchor + (vNdc - uAnchor) / zoom) * uHalf;
+  float d = uD;
+  float k = p.x * p.x / ((d + 1.0) * (d + 1.0));
+  float c = (-k * d + sqrt(k * (1.0 - d * d) + 1.0)) / (k + 1.0);
+  float S = (d + 1.0) / (d + c);
+  return normalize(uRot * vec3(p.x, p.y, S * c));
+}
+
+vec3 samplePano(sampler2D tex, vec3 dir) {
+  float u = atan(dir.x, dir.z) / (2.0 * PI) + 0.5;
+  float v = 0.5 - asin(clamp(dir.y, -1.0, 1.0)) / PI;
+  // u jumps from 1 to 0 at the back seam; take derivatives from a copy that
+  // is continuous there, otherwise the mip selection draws a visible line.
+  float u2 = fract(u + 0.5);
+  vec2 dA = vec2(dFdx(u), dFdy(u));
+  vec2 dB = vec2(dFdx(u2), dFdy(u2));
+  vec2 du = dot(dA, dA) <= dot(dB, dB) ? dA : dB;
+  return textureGrad(tex, vec2(u, v), vec2(du.x, dFdx(v)), vec2(du.y, dFdy(v))).rgb;
+}
+
+void main() {
+  vec3 col = samplePano(uTexA, rayDir(uZoom.x));
+  if (uMix > 0.0) col = mix(col, samplePano(uTexB, rayDir(uZoom.y)), uMix);
+  outColor = vec4(col, 1.0);
+}`;
+
+// ---------------------------------------------------------------------------
+
+function mergeConfig(cfg) {
+  const out = {};
+  for (const key of Object.keys(DEFAULTS)) out[key] = { ...DEFAULTS[key], ...(cfg[key] || {}) };
+  out.scenes = cfg.scenes || {};
+  out.firstScene = cfg.firstScene || Object.keys(out.scenes)[0];
+  return out;
+}
+
+export class PanoViewer {
+  constructor(container, config, { debug = false } = {}) {
+    this.container = container;
+    this.cfg = mergeConfig(config);
+    this.debug = debug;
+
+    this.yaw = this.cfg.view.yaw;
+    this.pitch = this.cfg.view.pitch;
+    this.vfov = this.cfg.view.vfov;
+
+    this.sceneId = null;
+    this.texA = null;
+    this.texB = null;
+    this.transition = null;       // { start, link, anchor, sceneId }
+    this.images = new Map();      // url -> Promise<HTMLImageElement>
+    this.dirty = true;
+    this.velocity = { yaw: 0, pitch: 0 };
+
+    this._buildDom();
+    this._initGl();
+    this._bindInput();
+    this._resize();
+    new ResizeObserver(() => this._resize()).observe(container);
+
+    this.goTo(this.cfg.firstScene, { animate: false });
+    this._loop = this._loop.bind(this);
+    requestAnimationFrame(this._loop);
+  }
+
+  // ---- public API -------------------------------------------------------
+
+  get scene() { return this.cfg.scenes[this.sceneId]; }
+
+  /** Horizontal FOV actually displayed, in degrees. */
+  get hfov() { return this._hfovFor(this.vfov, this.aspect); }
+
+  setView({ yaw = this.yaw, pitch = this.pitch, vfov = this.vfov } = {}) {
+    this.yaw = wrapDeg(yaw);
+    this.pitch = pitch;
+    this.vfov = vfov;
+    this._clampView();
+    this.dirty = true;
+  }
+
+  /** Move to a scene. The view direction and zoom are kept. */
+  async goTo(sceneId, { animate = true, link = null } = {}) {
+    const scene = this.cfg.scenes[sceneId];
+    if (!scene) throw new Error(`Unknown scene "${sceneId}"`);
+    if (this.transition || this.loadingScene) return;
+    this.loadingScene = sceneId;
+    let img;
+    try {
+      img = await this._loadImage(scene.panorama);
+    } catch (e) {
+      this.loadingScene = null;
+      this._setStatus(`Could not load ${scene.panorama}`);
+      throw e;
+    }
+    this.loadingScene = null;
+    const tex = this._createTexture(img);
+
+    if (!animate || !this.texA) {
+      if (this.texA) this.gl.deleteTexture(this.texA);
+      this.texA = tex;
+      this._enterScene(sceneId);
+      this._setStatus(null);
+      return;
+    }
+    const yaw = link ? link.yaw : this.yaw;
+    this.texB = tex;
+    this.transition = {
+      start: performance.now(),
+      sceneId,
+      anchor: this._anchorFor(yaw),
+    };
+    this.arrowLayer.classList.add('pv-hidden');
+  }
+
+  /** Navigate towards the direction under the given client coordinates. */
+  navigateAt(clientX, clientY) {
+    const dir = this._screenToYawPitch(clientX, clientY);
+    if (!dir) return false;
+    const link = this._linkForYaw(dir.yaw);
+    if (!link) return false;
+    this.goTo(link.scene, { link });
+    return true;
+  }
+
+  // ---- DOM ---------------------------------------------------------------
+
+  _buildDom() {
+    const c = this.container;
+    c.classList.add('pv-container');
+    c.tabIndex = 0;
+    this.canvas = document.createElement('canvas');
+    this.canvas.className = 'pv-canvas';
+    this.arrowLayer = document.createElement('div');
+    this.arrowLayer.className = 'pv-arrows';
+    this.status = document.createElement('div');
+    this.status.className = 'pv-status';
+    this.status.textContent = 'Loading…';
+    c.append(this.canvas, this.arrowLayer, this.status);
+    if (this.debug) {
+      this.debugBox = document.createElement('pre');
+      this.debugBox.className = 'pv-debug';
+      c.append(this.debugBox);
+    }
+  }
+
+  _setStatus(text) {
+    this.status.textContent = text || '';
+    this.status.classList.toggle('pv-hidden', !text);
+  }
+
+  _buildArrows() {
+    this.arrowLayer.replaceChildren();
+    this.arrows = [];
+    if (!this.cfg.navigation.arrows) return;
+    for (const link of this.scene.links || []) {
+      const el = document.createElement('div');
+      el.className = 'pv-arrow';
+      el.innerHTML =
+        '<svg viewBox="-24 -24 48 48"><path d="M-17 9 L0 -9 L17 9" /></svg>';
+      el.title = this.cfg.scenes[link.scene]?.title || link.scene;
+      el._link = link;
+      this.arrowLayer.append(el);
+      this.arrows.push(el);
+    }
+  }
+
+  // ---- WebGL -------------------------------------------------------------
+
+  _initGl() {
+    const gl = this.canvas.getContext('webgl2', { antialias: false, alpha: false });
+    if (!gl) {
+      this._setStatus('WebGL 2 is not available in this browser.');
+      throw new Error('WebGL2 not supported');
+    }
+    this.gl = gl;
+    const compile = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      return s;
+    };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
+    this.u = {};
+    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uRot', 'uAnchor', 'uZoom']) {
+      this.u[n] = gl.getUniformLocation(prog, n);
+    }
+    gl.uniform1i(this.u.uTexA, 0);
+    gl.uniform1i(this.u.uTexB, 1);
+
+    // One triangle covering the screen.
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+    this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    this.aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+  }
+
+  _createTexture(img) {
+    const gl = this.gl;
+    let src = img;
+    if (img.naturalWidth > this.maxTex) {
+      // Downscale for GPUs that cannot hold the full image.
+      const w = this.maxTex, h = Math.round((img.naturalHeight * w) / img.naturalWidth);
+      src = document.createElement('canvas');
+      src.width = w;
+      src.height = h;
+      src.getContext('2d').drawImage(img, 0, 0, w, h);
+    }
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, src);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (this.aniso) {
+      const max = gl.getParameter(this.aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+      gl.texParameterf(gl.TEXTURE_2D, this.aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, max));
+    }
+    return tex;
+  }
+
+  _loadImage(url) {
+    if (!this.images.has(url)) {
+      const p = new Promise((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => img.decode().then(() => resolve(img), () => resolve(img));
+        img.onerror = () => reject(new Error(`Failed to load ${url}`));
+        img.src = url;
+      });
+      p.catch(() => this.images.delete(url));
+      this.images.set(url, p);
+    }
+    return this.images.get(url);
+  }
+
+  _enterScene(sceneId) {
+    this.sceneId = sceneId;
+    this._buildArrows();
+    this.arrowLayer.classList.remove('pv-hidden');
+    this.dirty = true;
+    // Keep only the current scene and its neighbours in the image cache, and
+    // start fetching the neighbours so the next move is instant.
+    const keep = new Set([this.scene.panorama]);
+    for (const l of this.scene.links || []) {
+      const s = this.cfg.scenes[l.scene];
+      if (s) keep.add(s.panorama);
+    }
+    for (const url of this.images.keys()) if (!keep.has(url)) this.images.delete(url);
+    for (const url of keep) this._loadImage(url).catch(() => {});
+    this.container.dispatchEvent(new CustomEvent('scenechange', { detail: { sceneId } }));
+  }
+
+  // ---- view geometry ------------------------------------------------------
+
+  get aspect() { return this.width / this.height || 1; }
+
+  _paniniD(vfov, aspect) {
+    const p = this.cfg.panini;
+    const rectHfov = 2 * Math.atan(Math.tan((vfov * DEG) / 2) * aspect) / DEG;
+    return p.strength * smoothstep(p.start, p.end, rectHfov);
+  }
+
+  _hfovFor(vfov, aspect) {
+    const x = Math.tan((vfov * DEG) / 2) * aspect;
+    const [X, , Z] = paniniInverse(x, 0, this._paniniD(vfov, aspect));
+    return (2 * Math.atan2(X, Z)) / DEG;
+  }
+
+  /** vfov limits for the current viewport shape. */
+  _vfovBounds() {
+    const L = this.cfg.limits, a = this.aspect;
+    let hi = L.maxVfov;
+    if (this._hfovFor(hi, a) > L.maxHfov) {
+      // hfov grows monotonically with vfov: bisect for hfov == maxHfov.
+      let lo = 1;
+      for (let i = 0; i < 40; i++) {
+        const mid = (lo + hi) / 2;
+        if (this._hfovFor(mid, a) > L.maxHfov) hi = mid; else lo = mid;
+      }
+      hi = lo;
+    }
+    return [Math.min(L.minVfov, hi), hi];
+  }
+
+  _clampView() {
+    const [lo, hi] = this._vfovBounds();
+    this.vfov = clamp(this.vfov, lo, hi);
+    this.pitch = clamp(this.pitch, this.cfg.limits.minPitch, this.cfg.limits.maxPitch);
+    this.yaw = wrapDeg(this.yaw);
+  }
+
+  _frame() {
+    const ymax = Math.tan((this.vfov * DEG) / 2);
+    return {
+      half: [ymax * this.aspect, ymax],
+      d: this._paniniD(this.vfov, this.aspect),
+      rot: rotationMatrix(this.yaw * DEG, this.pitch * DEG),
+    };
+  }
+
+  /** World yaw/pitch (deg) -> NDC, or null if not displayable. */
+  _project(yaw, pitch, f = this._frame()) {
+    const cam = mulMatT(f.rot, dirFromYawPitch(yaw * DEG, pitch * DEG));
+    const p = paniniForward(cam[0], cam[1], cam[2], f.d);
+    return p && [p[0] / f.half[0], p[1] / f.half[1]];
+  }
+
+  _screenToYawPitch(clientX, clientY) {
+    const r = this.container.getBoundingClientRect();
+    const nx = ((clientX - r.left) / r.width) * 2 - 1;
+    const ny = 1 - ((clientY - r.top) / r.height) * 2;
+    const f = this._frame();
+    const cam = paniniInverse(nx * f.half[0], ny * f.half[1], f.d);
+    const [x, y, z] = mulMat(f.rot, cam);
+    const len = Math.hypot(x, y, z);
+    return { yaw: Math.atan2(x, z) / DEG, pitch: Math.asin(y / len) / DEG };
+  }
+
+  _linkForYaw(yaw) {
+    let best = null, bestDiff = Infinity;
+    for (const link of this.scene?.links || []) {
+      const diff = Math.abs(wrapDeg(link.yaw - yaw));
+      const tol = link.tolerance ?? this.cfg.navigation.tolerance;
+      if (diff <= tol && diff < bestDiff) { best = link; bestDiff = diff; }
+    }
+    return best;
+  }
+
+  /** Where the "fly forward" zoom is centred: the horizon in that direction. */
+  _anchorFor(yaw) {
+    const p = this._project(yaw, 0);
+    if (!p) return [0, 0];
+    return [clamp(p[0], -0.9, 0.9), clamp(p[1], -0.9, 0.9)];
+  }
+
+  _resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.width = this.container.clientWidth;
+    this.height = this.container.clientHeight;
+    this.canvas.width = Math.max(1, Math.round(this.width * dpr));
+    this.canvas.height = Math.max(1, Math.round(this.height * dpr));
+    // The vfov (perceived zoom) is kept; only the limits move with the shape.
+    this._clampView();
+    this.dirty = true;
+  }
+
+  // ---- render loop --------------------------------------------------------
+
+  _loop(now) {
+    requestAnimationFrame(this._loop);
+    const dt = Math.min(64, now - (this._last || now));
+    this._last = now;
+
+    if (!this.dragging && (this.velocity.yaw || this.velocity.pitch)) {
+      this.yaw += this.velocity.yaw * dt;
+      this.pitch += this.velocity.pitch * dt;
+      const decay = Math.exp(-dt / 180);
+      this.velocity.yaw *= decay;
+      this.velocity.pitch *= decay;
+      if (Math.abs(this.velocity.yaw) + Math.abs(this.velocity.pitch) < 0.0005) {
+        this.velocity.yaw = this.velocity.pitch = 0;
+      }
+      this._clampView();
+      this.dirty = true;
+    }
+    if (this.keys?.size) this._applyKeys(dt);
+
+    let t = null;
+    if (this.transition) {
+      t = clamp((now - this.transition.start) / this.cfg.navigation.duration, 0, 1);
+      this.dirty = true;
+    }
+    if (!this.dirty || !this.texA) return;
+    this.dirty = false;
+    this._render(t);
+
+    if (t === 1) {
+      this.gl.deleteTexture(this.texA);
+      this.texA = this.texB;
+      this.texB = null;
+      const id = this.transition.sceneId;
+      this.transition = null;
+      this._enterScene(id);
+      this._render(null);
+    }
+  }
+
+  _render(t) {
+    const gl = this.gl;
+    const f = this._frame();
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.uniform2f(this.u.uHalf, f.half[0], f.half[1]);
+    gl.uniform1f(this.u.uD, f.d);
+    gl.uniformMatrix3fv(this.u.uRot, false, f.rot);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texA);
+    if (t !== null) {
+      const e = easeInOut(t);
+      const k = this.cfg.navigation.zoom;
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.texB);
+      gl.uniform2f(this.u.uAnchor, ...this.transition.anchor);
+      // Old image flies in towards the anchor while the new one settles from
+      // a wider view, crossfading in the middle of the move.
+      gl.uniform2f(this.u.uZoom, lerp(1, k, e), lerp(1 / k, 1, e));
+      gl.uniform1f(this.u.uMix, smoothstep(0.15, 0.85, t));
+    } else {
+      gl.uniform2f(this.u.uAnchor, 0, 0);
+      gl.uniform2f(this.u.uZoom, 1, 1);
+      gl.uniform1f(this.u.uMix, 0);
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (t === null) this._placeArrows(f);
+    if (this.debugBox) this._updateDebug(f);
+  }
+
+  _placeArrows(f) {
+    if (!this.arrows?.length) return;
+    // Arrows lie on the floor; if that is below the screen, raise them so
+    // they stay just above the bottom edge.
+    const bottom = this.pitch - this.vfov / 2;
+    const pitch = Math.max(this.cfg.navigation.arrowPitch, bottom + this.vfov * 0.12);
+    for (const el of this.arrows) {
+      const yaw = el._link.yaw;
+      const p = this._project(yaw, pitch, f);
+      const q = this._project(yaw, pitch + 3, f);
+      if (!p || !q || Math.abs(p[0]) > 1.1 || Math.abs(p[1]) > 1.1) {
+        el.style.display = 'none';
+        continue;
+      }
+      const x = ((p[0] + 1) / 2) * this.width;
+      const y = ((1 - p[1]) / 2) * this.height;
+      const dx = (q[0] - p[0]) * this.width, dy = -(q[1] - p[1]) * this.height;
+      const angle = Math.atan2(dy, dx) / DEG + 90;
+      el.style.display = '';
+      el.style.transform = `translate(${x}px, ${y}px) rotate(${angle}deg) scaleY(0.6)`;
+    }
+  }
+
+  _highlightAt(clientX, clientY) {
+    if (!this.arrows?.length) return;
+    const dir = this._screenToYawPitch(clientX, clientY);
+    const link = dir && this._linkForYaw(dir.yaw);
+    for (const el of this.arrows) el.classList.toggle('pv-active', el._link === link);
+    this.container.classList.toggle('pv-can-move', !!link);
+  }
+
+  _updateDebug(f) {
+    const r = v => Math.round(v * 10) / 10;
+    this.debugBox.textContent =
+      `scene  ${this.sceneId}\n` +
+      `yaw    ${r(this.yaw)}\npitch  ${r(this.pitch)}\n` +
+      `vfov   ${r(this.vfov)}\nhfov   ${r(this.hfov)}\npanini ${f.d.toFixed(2)}\n` +
+      (this.lastClick ? `click  yaw ${r(this.lastClick.yaw)} pitch ${r(this.lastClick.pitch)}` : '');
+  }
+
+  // ---- input ----------------------------------------------------------------
+
+  _bindInput() {
+    const c = this.container;
+    const pointers = new Map();
+    let gesture = null;        // { x, y, yaw, pitch, moved, t, target } or pinch
+    let lastTap = null;
+    let samples = [];
+
+    const pinchDist = () => {
+      const [a, b] = [...pointers.values()];
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+
+    c.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      c.focus({ preventScroll: true });
+      c.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.velocity.yaw = this.velocity.pitch = 0;
+      if (pointers.size === 1) {
+        this.dragging = true;
+        gesture = {
+          x: e.clientX, y: e.clientY, yaw: this.yaw, pitch: this.pitch,
+          moved: 0, t: performance.now(), target: e.target,
+        };
+        samples = [{ t: e.timeStamp, yaw: this.yaw, pitch: this.pitch }];
+      } else if (pointers.size === 2) {
+        gesture = { pinch: true, dist: pinchDist(), tan: Math.tan((this.vfov * DEG) / 2), moved: Infinity };
+      }
+    });
+
+    c.addEventListener('pointermove', e => {
+      if (!pointers.has(e.pointerId)) {
+        if (e.pointerType === 'mouse') this._highlightAt(e.clientX, e.clientY);
+        return;
+      }
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (gesture?.pinch && pointers.size === 2) {
+        const tan = (gesture.tan * gesture.dist) / Math.max(1, pinchDist());
+        this.setView({ vfov: (2 * Math.atan(tan)) / DEG });
+      } else if (gesture && !gesture.pinch) {
+        const dx = e.clientX - gesture.x, dy = e.clientY - gesture.y;
+        gesture.moved = Math.max(gesture.moved, Math.hypot(dx, dy));
+        // Degrees per pixel at the centre of the view: the image follows the finger.
+        const k = (2 * Math.tan((this.vfov * DEG) / 2)) / this.height / DEG;
+        this.setView({ yaw: gesture.yaw - dx * k, pitch: gesture.pitch + dy * k });
+        samples.push({ t: e.timeStamp, yaw: this.yaw, pitch: this.pitch });
+        while (samples.length > 2 && e.timeStamp - samples[0].t > 80) samples.shift();
+      }
+    });
+
+    const end = e => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.delete(e.pointerId);
+      if (pointers.size > 0) {
+        // Pinch ended with one finger left: continue as a drag from here.
+        const [p] = pointers.values();
+        gesture = { x: p.x, y: p.y, yaw: this.yaw, pitch: this.pitch, moved: Infinity };
+        samples = [];
+        return;
+      }
+      this.dragging = false;
+      const g = gesture;
+      gesture = null;
+      if (!g) return;
+
+      if (g.moved < 8 && e.type === 'pointerup') {
+        // After a double tap, start counting from scratch (no triple taps).
+        lastTap = this._onTap(e, g, lastTap)
+          ? null
+          : { t: performance.now(), x: e.clientX, y: e.clientY };
+        return;
+      }
+      // Inertia.
+      const first = samples[0], last = samples[samples.length - 1];
+      if (first && last && last.t - first.t > 5 && e.timeStamp - last.t < 60) {
+        const dt = last.t - first.t;
+        this.velocity.yaw = wrapDeg(last.yaw - first.yaw) / dt;
+        this.velocity.pitch = (last.pitch - first.pitch) / dt;
+      }
+    };
+    c.addEventListener('pointerup', end);
+    c.addEventListener('pointercancel', end);
+    c.addEventListener('pointerleave', () => {
+      if (!this.dragging) this.container.classList.remove('pv-can-move');
+    });
+    c.addEventListener('dblclick', e => e.preventDefault());
+    c.addEventListener('contextmenu', e => { if (e.pointerType === 'touch') e.preventDefault(); });
+
+    c.addEventListener('wheel', e => {
+      e.preventDefault();
+      const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+      const tan = Math.tan((this.vfov * DEG) / 2) * Math.exp(delta * 0.0015);
+      this.setView({ vfov: (2 * Math.atan(tan)) / DEG });
+    }, { passive: false });
+
+    this.keys = new Set();
+    c.addEventListener('keydown', e => {
+      const k = e.key;
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '+', '=', '-', '_'].includes(k)) {
+        e.preventDefault();
+        this.keys.add(k);
+      }
+    });
+    c.addEventListener('keyup', e => this.keys.delete(e.key));
+    c.addEventListener('blur', () => this.keys.clear());
+  }
+
+  _onTap(e, g, lastTap) {
+    if (this.debug) {
+      this.lastClick = this._screenToYawPitch(e.clientX, e.clientY);
+      this.dirty = true;
+    }
+    // A single click/tap on an arrow moves there directly.
+    const arrow = g.target?.closest?.('.pv-arrow');
+    if (arrow) {
+      this.goTo(arrow._link.scene, { link: arrow._link });
+      return true;
+    }
+    const now = performance.now();
+    if (lastTap && now - lastTap.t < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) {
+      this.navigateAt(e.clientX, e.clientY);
+      return true;
+    }
+    return false;
+  }
+
+  _applyKeys(dt) {
+    const speed = (this.vfov / 75) * 0.09 * dt; // degrees per frame, scaled by zoom
+    let { yaw, pitch, vfov } = this;
+    if (this.keys.has('ArrowLeft')) yaw -= speed;
+    if (this.keys.has('ArrowRight')) yaw += speed;
+    if (this.keys.has('ArrowUp')) pitch += speed;
+    if (this.keys.has('ArrowDown')) pitch -= speed;
+    if (this.keys.has('+') || this.keys.has('=')) vfov *= Math.exp(-0.002 * dt);
+    if (this.keys.has('-') || this.keys.has('_')) vfov *= Math.exp(0.002 * dt);
+    this.setView({ yaw, pitch, vfov });
+  }
+}
