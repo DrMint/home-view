@@ -10,12 +10,13 @@
 <body>
 <div id="viewer"></div>
 <script type="module">
-import { PanoViewer } from './viewer/viewer.js';
+import { PanoViewer, loadTour } from './viewer/viewer.js';
 
-// Add ?debug to the URL to show yaw / pitch / FOV and the yaw of each click
-// (handy for authoring link yaws in tour.json).
+// Add ?debug to the URL to show yaw / pitch / FOV and the yaw of each click.
+// Link yaws and distances come from camera positions in cameras.json
+// (render_tour.py --positions-only regenerates it from the .blend).
 const debug = new URLSearchParams(location.search).has('debug');
-const config = await fetch('tour.json').then(r => r.json());
+const config = await loadTour('tour.json');
 window.viewer = new PanoViewer(document.getElementById('viewer'), config, { debug });
 </script>
 </body>

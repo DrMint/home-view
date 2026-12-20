@@ -31,76 +31,29 @@
     "arrows": true,
     "arrowPitch": -35
   },
+  "cameras": "cameras.json",
   "scenes": {
-    "entryway-1": {
-      "panorama": "panoramas/entryway-1.jpg",
-      "links": [
-        { "scene": "entryway-2", "yaw": 5, "distance": 1.41 }
-      ]
-    },
-    "entryway-2": {
-      "panorama": "panoramas/entryway-2.jpg",
-      "links": [
-        { "scene": "entryway-3", "yaw": 0, "distance": 1.73 },
-        { "scene": "entryway-1", "yaw": -170, "distance": 1.41 }
-      ]
-    },
-    "entryway-3": {
-      "panorama": "panoramas/entryway-3.jpg",
-      "links": [
-        { "scene": "entryway-2", "yaw": 180, "distance": 1.73 },
-        { "scene": "living-room-1", "yaw": 0, "distance": 1.73 },
-        { "scene": "kitchen-1", "yaw": 96.8, "distance": 1.68 }
-      ]
-    },
-    "kitchen-1": {
-      "panorama": "panoramas/kitchen-1.jpg",
-      "links": [
-        { "scene": "entryway-3", "yaw": -79, "distance": 1.68 },
-        { "scene": "kitchen-2", "yaw": 180, "distance": 1.83 }
-      ]
-    },
-    "kitchen-2": {
-      "panorama": "panoramas/kitchen-2.jpg",
-      "links": [
-        { "scene": "kitchen-1", "yaw": 0, "distance": 1.83 },
-        { "scene": "kitchen-3", "yaw": 123, "distance": 1.28 }
-      ]
-    },
-    "kitchen-3": {
-      "panorama": "panoramas/kitchen-3.jpg",
-      "links": [
-        { "scene": "kitchen-2", "yaw": -57, "distance": 1.28 }
-      ]
-    },
-    "living-room-1": {
-      "panorama": "panoramas/living-room-1.jpg",
-      "links": [
-        { "scene": "living-room-2", "yaw": -6, "distance": 1.67 },
-        { "scene": "living-room-3", "yaw": -40, "distance": 2.83 },
-        { "scene": "entryway-3", "yaw": 180, "distance": 1.73 }
-      ]
-    },
-    "living-room-2": {
-      "panorama": "panoramas/living-room-2.jpg",
-      "links": [
-        { "scene": "living-room-3", "yaw": -70, "distance": 1.58 },
-        { "scene": "living-room-1", "yaw": 170, "distance": 1.67 }
-      ]
-    },
-    "living-room-3": {
-      "panorama": "panoramas/living-room-3.jpg",
-      "links": [
-        { "scene": "living-room-1", "yaw": 145, "distance": 2.83 },
-        { "scene": "living-room-2", "yaw": 110, "distance": 1.58 },
-        { "scene": "living-room-4", "yaw": -64, "distance": 2.52 }
-      ]
-    },
-    "living-room-4": {
-      "panorama": "panoramas/living-room-4.jpg",
-      "links": [
-        { "scene": "living-room-3", "yaw": 118, "distance": 2.52 }
-      ]
-    }
-  }
+    "entryway-1": { "panorama": "panoramas/entryway-1.jpg" },
+    "entryway-2": { "panorama": "panoramas/entryway-2.jpg" },
+    "entryway-3": { "panorama": "panoramas/entryway-3.jpg" },
+    "kitchen-1": { "panorama": "panoramas/kitchen-1.jpg" },
+    "kitchen-2": { "panorama": "panoramas/kitchen-2.jpg" },
+    "kitchen-3": { "panorama": "panoramas/kitchen-3.jpg" },
+    "living-room-1": { "panorama": "panoramas/living-room-1.jpg" },
+    "living-room-2": { "panorama": "panoramas/living-room-2.jpg" },
+    "living-room-3": { "panorama": "panoramas/living-room-3.jpg" },
+    "living-room-4": { "panorama": "panoramas/living-room-4.jpg" }
+  },
+  "links": [
+    ["entryway-1", "entryway-2"],
+    ["entryway-2", "entryway-3"],
+    ["entryway-3", "living-room-1"],
+    ["entryway-3", "kitchen-1"],
+    ["kitchen-1", "kitchen-2"],
+    ["kitchen-2", "kitchen-3"],
+    ["living-room-1", "living-room-2"],
+    ["living-room-1", "living-room-3"],
+    ["living-room-2", "living-room-3"],
+    ["living-room-3", "living-room-4"]
+  ]
 }

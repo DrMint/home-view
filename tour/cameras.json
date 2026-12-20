@@ -1,0 +1,84 @@
+{
+  "scenes": {
+    "entryway-1": {
+      "position": [
+        11.2632,
+        10.2617,
+        1.5
+      ],
+      "heading": -180.0
+    },
+    "entryway-2": {
+      "position": [
+        9.8705,
+        10.4225,
+        1.5
+      ],
+      "heading": -180.0
+    },
+    "entryway-3": {
+      "position": [
+        8.1322,
+        10.4225,
+        1.5
+      ],
+      "heading": -180.0
+    },
+    "kitchen-1": {
+      "position": [
+        8.3723,
+        12.0884,
+        1.5
+      ],
+      "heading": -180.0
+    },
+    "kitchen-2": {
+      "position": [
+        10.1971,
+        12.0884,
+        1.5
+      ],
+      "heading": -180.0
+    },
+    "kitchen-3": {
+      "position": [
+        10.8768,
+        13.1622,
+        1.5
+      ],
+      "heading": -180.0
+    },
+    "living-room-1": {
+      "position": [
+        6.3939,
+        10.4225,
+        1.5
+      ],
+      "heading": -180.0
+    },
+    "living-room-2": {
+      "position": [
+        4.7685,
+        10.0977,
+        1.5
+      ],
+      "heading": -180.0
+    },
+    "living-room-3": {
+      "position": [
+        4.2446,
+        8.5784,
+        1.5
+      ],
+      "heading": -180.0
+    },
+    "living-room-4": {
+      "position": [
+        3.1843,
+        6.2976,
+        1.5
+      ],
+      "heading": -180.0
+    }
+  }
+}

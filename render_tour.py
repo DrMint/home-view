@@ -12,6 +12,13 @@ output file is named after the camera without that prefix:
 so the camera name (minus the prefix) is the scene id / file name used in
 tour.json.
 
+Every run also writes each rendered camera's floor position and heading to
+tour/cameras.json (merged with what is already there), which the viewer uses
+to work out the yaw and distance of every link. To refresh only that file
+after moving cameras, without rendering:
+
+    blender -b path/to/scene.blend --python render_tour.py -- --positions-only
+
 Useful options (everything after the lone "--" goes to this script):
     --cameras pano_living-room pano_entryway   render only these
     --prefix pano_                             change the camera-name prefix
@@ -20,13 +27,18 @@ Useful options (everything after the lone "--" goes to this script):
     --quality 90                               JPEG quality
     --device GPU                               use the GPU (CPU is default)
     --list                                     list cameras and exit (no render)
+    --positions-only                           write cameras.json, no render
+    --positions-file tour/cameras.json         where to write positions
 """
 import argparse
+import json
+import math
 import os
 import sys
 import time
 
 import bpy
+from mathutils import Vector
 
 
 def parse_args():
@@ -43,6 +55,10 @@ def parse_args():
     p.add_argument("--device", choices=["CPU", "GPU"], default="CPU")
     p.add_argument("--list", action="store_true",
                    help="list cameras in the file and exit without rendering")
+    p.add_argument("--positions-only", action="store_true",
+                   help="only write camera positions, do not render")
+    p.add_argument("--positions-file", default="tour/cameras.json",
+                   help="JSON file receiving camera positions and headings")
     return p.parse_args(argv)
 
 
@@ -76,6 +92,38 @@ def make_equirectangular(cam):
     target.longitude_min, target.longitude_max = -3.1415926, 3.1415926
 
 
+def scene_id(cam, prefix):
+    return cam.name[len(prefix):] if cam.name.startswith(prefix) else cam.name
+
+
+def write_positions(cams, prefix, path):
+    """Merge each camera's position and heading into the positions file.
+
+    position: Blender world coordinates in metres.
+    heading:  direction of the panorama's centre (yaw 0), in degrees
+              counter-clockwise from +X seen from above (atan2(y, x)).
+    """
+    path = os.path.abspath(path)
+    data = {}
+    if os.path.exists(path):
+        with open(path) as f:
+            data = json.load(f)
+    scenes = data.setdefault("scenes", {})
+    for cam in cams:
+        m = cam.matrix_world
+        fwd = m.to_3x3() @ Vector((0, 0, -1))   # camera looks down local -Z
+        scenes[scene_id(cam, prefix)] = {
+            "position": [round(v, 4) for v in m.translation],
+            "heading": round(math.degrees(math.atan2(fwd.y, fwd.x)), 3),
+        }
+    data["scenes"] = dict(sorted(scenes.items()))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    print(f"Wrote {len(cams)} camera position(s) to {path}")
+
+
 def main():
     a = parse_args()
     scene = bpy.context.scene
@@ -89,9 +137,6 @@ def main():
             active = "  (active scene camera)" if o == scene.camera else ""
             print(f"  {mark} {o.name}  [{kind}]{active}")
         return
-    out_dir = os.path.abspath(a.out)
-    os.makedirs(out_dir, exist_ok=True)
-
     if a.cameras:
         cams = [bpy.data.objects[n] for n in a.cameras]
     else:
@@ -99,6 +144,13 @@ def main():
                 if o.type == "CAMERA" and o.name.startswith(a.prefix)]
     if not cams:
         sys.exit(f"No cameras found (prefix '{a.prefix}'). Nothing to render.")
+
+    write_positions(cams, a.prefix, a.positions_file)
+    if a.positions_only:
+        return
+
+    out_dir = os.path.abspath(a.out)
+    os.makedirs(out_dir, exist_ok=True)
 
     r = scene.render
     r.engine = "CYCLES"
@@ -117,7 +169,7 @@ def main():
 
     t0 = time.time()
     for cam in cams:
-        name = cam.name[len(a.prefix):] if cam.name.startswith(a.prefix) else cam.name
+        name = scene_id(cam, a.prefix)
         make_equirectangular(cam)
         scene.camera = cam
         r.filepath = os.path.join(out_dir, name)    # Blender adds ".jpg"

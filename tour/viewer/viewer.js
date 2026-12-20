@@ -163,7 +163,8 @@ uniform float uMix;     // 0: only A, 1: only B
 uniform vec2 uHalf;     // half extent of the Panini plane (x, y)
 uniform float uD;       // projection strength (0 = rectilinear)
 uniform float uS;       // projection shape (0 = Panini, 1 = stereographic)
-uniform mat3 uRot;      // camera -> world
+uniform mat3 uRot;      // camera -> world, image A
+uniform mat3 uRotB;     // camera -> world, image B
 uniform vec2 uAnchor;   // transition zoom centre, in NDC
 uniform vec2 uZoom;     // transition zoom factor for A and B
 uniform vec3 uVignette; // strength, start angle, end angle (radians off-axis)
@@ -207,7 +208,7 @@ vec3 samplePano(sampler2D tex, vec3 dir) {
 void main() {
   vec3 rayA = rayDir(uZoom.x);
   vec3 col = samplePano(uTexA, uRot * rayA);
-  if (uMix > 0.0) col = mix(col, samplePano(uTexB, uRot * rayDir(uZoom.y)), uMix);
+  if (uMix > 0.0) col = mix(col, samplePano(uTexB, uRotB * rayDir(uZoom.y)), uMix);
   // Vignette by angle away from the view axis: invisible when zoomed in,
   // stronger as wider angles come on screen. Measured on the un-zoomed ray
   // so the transition's fly-in does not shrink it.
@@ -219,10 +220,55 @@ void main() {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * Fetch a tour config, and the camera positions file it names in `cameras`
+ * (written by render_tour.py). Values set on a scene in the tour file win.
+ */
+export async function loadTour(url) {
+  const fetchJson = async u => {
+    const r = await fetch(u);
+    if (!r.ok) throw new Error(`Could not load ${u} (${r.status})`);
+    return r.json();
+  };
+  const tourUrl = new URL(url, location.href);
+  const cfg = await fetchJson(tourUrl);
+  if (typeof cfg.cameras === 'string') {
+    const cams = (await fetchJson(new URL(cfg.cameras, tourUrl))).scenes || {};
+    for (const [id, scene] of Object.entries(cfg.scenes || {})) {
+      if (cams[id]) cfg.scenes[id] = { ...cams[id], ...scene };
+    }
+  }
+  return cfg;
+}
+
+/**
+ * Turn the undirected `links` list into per-scene directed links.
+ *
+ * Positions are [x, y, z] in metres with z up; heading is the direction of a
+ * panorama's centre in degrees counter-clockwise from +x. Yaw grows to the
+ * right (clockwise from above), hence heading minus bearing.
+ */
+function buildLinks(scenes, links) {
+  for (const s of Object.values(scenes)) s.links = [];
+  for (const entry of links || []) {
+    const { between, ...extra } = Array.isArray(entry) ? { between: entry } : entry;
+    const [a, b] = between || [];
+    const A = scenes[a], B = scenes[b];
+    if (!A || !B) { console.warn(`Link ${a} <-> ${b}: unknown scene`); continue; }
+    if (!A.position || !B.position) { console.warn(`Link ${a} <-> ${b}: missing position`); continue; }
+    const dx = B.position[0] - A.position[0], dy = B.position[1] - A.position[1];
+    const bearing = Math.atan2(dy, dx) / DEG;
+    const distance = Math.hypot(dx, dy);
+    A.links.push({ ...extra, scene: b, distance, yaw: wrapDeg((A.heading ?? 0) - bearing) });
+    B.links.push({ ...extra, scene: a, distance, yaw: wrapDeg((B.heading ?? 0) - bearing - 180) });
+  }
+}
+
 function mergeConfig(cfg) {
   const out = {};
   for (const key of Object.keys(DEFAULTS)) out[key] = { ...DEFAULTS[key], ...(cfg[key] || {}) };
-  out.scenes = cfg.scenes || {};
+  out.scenes = structuredClone(cfg.scenes || {});
+  buildLinks(out.scenes, cfg.links);
   out.firstScene = cfg.firstScene || Object.keys(out.scenes)[0];
   return out;
 }
@@ -302,6 +348,8 @@ export class PanoViewer {
       sceneId,
       anchor: this._anchorFor(yaw),
       zoom: this._transitionZoom(link),
+      // Keep the same world direction if the two panoramas face differently.
+      yawShift: (scene.heading ?? 0) - (this.scene.heading ?? 0),
     };
     this.arrowLayer.classList.add('pv-hidden');
   }
@@ -381,7 +429,7 @@ export class PanoViewer {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     gl.useProgram(prog);
     this.u = {};
-    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uS', 'uRot', 'uAnchor', 'uZoom', 'uVignette']) {
+    for (const n of ['uTexA', 'uTexB', 'uMix', 'uHalf', 'uD', 'uS', 'uRot', 'uRotB', 'uAnchor', 'uZoom', 'uVignette']) {
       this.u[n] = gl.getUniformLocation(prog, n);
     }
     gl.uniform1i(this.u.uTexA, 0);
@@ -605,6 +653,7 @@ export class PanoViewer {
       this.texA = this.texB;
       this.texB = null;
       const id = this.transition.sceneId;
+      this.yaw = wrapDeg(this.yaw + this.transition.yawShift);
       this.transition = null;
       this._enterScene(id);
       this._render(null);
@@ -626,6 +675,9 @@ export class PanoViewer {
     if (t !== null) {
       const e = easeInOut(t);
       const k = this.transition.zoom;
+      const shift = this.transition.yawShift;
+      gl.uniformMatrix3fv(this.u.uRotB, false,
+        rotationMatrix((this.yaw + shift) * DEG, this.pitch * DEG));
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.texB);
       gl.uniform2f(this.u.uAnchor, ...this.transition.anchor);
