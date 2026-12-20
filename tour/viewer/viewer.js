@@ -605,6 +605,11 @@ export class PanoViewer {
       const angle = screen.orientation?.angle ?? window.orientation ?? 0;
       const view = deviceView(e.alpha, e.beta, e.gamma, angle);
       if (m.on && !m.view) m.offset = this.yaw - view.heading;   // keep current yaw
+      // The screen just turned to another edge: roll (and, looking down,
+      // heading) jump with it. Take the new values at once rather than
+      // easing, or the picture would visibly spin during the switch.
+      if (m.angle != null && angle !== m.angle) m.snap = true;
+      m.angle = angle;
       m.view = view;
     };
 
@@ -620,9 +625,24 @@ export class PanoViewer {
     for (const t of ['pointerdown', 'pointerup', 'dblclick']) {
       btn.addEventListener(t, e => e.stopPropagation());
     }
+    // Where the browser allows it (Android, in fullscreen), hold the screen
+    // in its current orientation while motion control is on, so turning the
+    // device never flips the layout.
+    const lockOrientation = () => {
+      const o = screen.orientation;
+      if (!o?.lock) return;
+      const fs = document.fullscreenElement || document.webkitFullscreenElement;
+      if (m.on && fs) o.lock(o.type).catch(() => {});
+      else if (o.unlock) try { o.unlock(); } catch { /* not locked */ }
+    };
+    document.addEventListener('fullscreenchange', lockOrientation);
+    document.addEventListener('webkitfullscreenchange', lockOrientation);
+
     const setOn = on => {
       m.on = on;
       m.view = null;
+      m.angle = null;
+      lockOrientation();
       this.velocity.yaw = this.velocity.pitch = 0;
       btn.classList.toggle('pv-on', on);
       btn.ariaPressed = String(on);
@@ -878,8 +898,20 @@ export class PanoViewer {
 
   _resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const oldW = this.width, oldH = this.height;
     this.width = this.container.clientWidth;
     this.height = this.container.clientHeight;
+    // A device turning between portrait and landscape keeps its zoom: the
+    // scene keeps the same size on screen (degrees per pixel) instead of the
+    // same vertical FOV, which would visibly zoom in or out. Window resizes
+    // on desktop still keep the vertical FOV.
+    const near = (a, b) => Math.abs(a - b) < 0.2 * b;
+    if (oldW && oldH && (oldW > oldH) !== (this.width > this.height) &&
+        near(this.width, oldH) && near(this.height, oldW)) {
+      const tan = Math.tan((this.vfov * DEG) / 2) * (this.height / oldH);
+      this.vfov = (2 * Math.atan(tan)) / DEG;
+      this.zoomTarget = null;
+    }
     this.canvas.width = Math.max(1, Math.round(this.width * dpr));
     this.canvas.height = Math.max(1, Math.round(this.height * dpr));
     // Overlays are drawn in scale-1 units; overlayPx maps them to device px.
@@ -923,7 +955,8 @@ export class PanoViewer {
 
     if (this.motion?.on && this.motion.view) {
       // Ease towards the device's view: smooths sensor jitter without lag.
-      const m = this.motion, e = 1 - Math.exp(-dt / 45);
+      const m = this.motion, e = m.snap ? 1 : 1 - Math.exp(-dt / 45);
+      m.snap = false;
       if (!Number.isFinite(m.offset)) m.offset = this.yaw - m.view.heading;
       const yaw = m.view.heading + m.offset;
       this.setView({
