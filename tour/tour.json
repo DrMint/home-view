@@ -24,12 +24,13 @@
   },
   "navigation": {
     "tolerance": 35,
+    "sameDirection": 10,
     "duration": 600,
     "zoom": 1.5,
     "referenceDistance": 2,
     "maxZoom": 4,
-    "arrows": true,
-    "arrowPitch": -35
+    "markers": true,
+    "markerPitch": -35
   },
   "cameras": "cameras.json",
   "scenes": {
@@ -44,16 +45,6 @@
     "living-room-3": { "panorama": "panoramas/living-room-3.jpg" },
     "living-room-4": { "panorama": "panoramas/living-room-4.jpg" }
   },
-  "links": [
-    ["entryway-1", "entryway-2"],
-    ["entryway-2", "entryway-3"],
-    ["entryway-3", "living-room-1"],
-    ["entryway-3", "kitchen-1"],
-    ["kitchen-1", "kitchen-2"],
-    ["kitchen-2", "kitchen-3"],
-    ["living-room-1", "living-room-2"],
-    ["living-room-1", "living-room-3"],
-    ["living-room-2", "living-room-3"],
-    ["living-room-3", "living-room-4"]
-  ]
+  "links": [],
+  "noLinks": []
 }

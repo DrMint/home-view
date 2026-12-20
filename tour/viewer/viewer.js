@@ -53,13 +53,16 @@ const DEFAULTS = {
   },
   navigation: {
     tolerance: 35,       // max yaw distance (deg) between a click and a link
+    sameDirection: 10,   // links this close in yaw (deg) count as lined up;
+                         // a double-click picks the nearest of them
     duration: 800,       // transition length (ms)
     zoom: 1.6,           // how much the view "flies" forward during a transition,
                          // for a link at referenceDistance (or with no distance)
     referenceDistance: 2, // link distance (scene units, e.g. metres) that gets `zoom`
     maxZoom: 4,          // cap for very distant links
-    arrows: true,        // draw direction arrows on the floor
-    arrowPitch: -35,     // where the arrows sit (deg), raised if off-screen
+    markers: true,       // draw a circle on the floor where each link leads
+    markerPitch: -35,    // marker pitch (deg) for links without position data
+    floorHeight: 0,      // floor z under cameras with no `floor` of their own
     zoomSmoothing: 90,   // wheel zoom easing time constant (ms); 0 = instant
   },
 };
@@ -221,8 +224,10 @@ void main() {
 // ---------------------------------------------------------------------------
 
 /**
- * Fetch a tour config, and the camera positions file it names in `cameras`
- * (written by render_tour.py). Values set on a scene in the tour file win.
+ * Fetch a tour config, and the camera file it names in `cameras` (written by
+ * render_tour.py). Values set on a scene in the tour file win. Links are the
+ * camera file's line-of-sight links, plus the tour file's `links`, minus its
+ * `noLinks`.
  */
 export async function loadTour(url) {
   const fetchJson = async u => {
@@ -233,10 +238,18 @@ export async function loadTour(url) {
   const tourUrl = new URL(url, location.href);
   const cfg = await fetchJson(tourUrl);
   if (typeof cfg.cameras === 'string') {
-    const cams = (await fetchJson(new URL(cfg.cameras, tourUrl))).scenes || {};
+    const camFile = await fetchJson(new URL(cfg.cameras, tourUrl));
     for (const [id, scene] of Object.entries(cfg.scenes || {})) {
-      if (cams[id]) cfg.scenes[id] = { ...cams[id], ...scene };
+      if (camFile.scenes?.[id]) cfg.scenes[id] = { ...camFile.scenes[id], ...scene };
     }
+    const key = e => [...(Array.isArray(e) ? e : e.between)].sort().join('\u0000');
+    const removed = new Set((cfg.noLinks || []).map(key));
+    const merged = new Map();
+    // Manual entries come last so their extra settings (tolerance) win.
+    for (const e of [...(camFile.links || []), ...(cfg.links || [])]) {
+      if (!removed.has(key(e))) merged.set(key(e), e);
+    }
+    cfg.links = [...merged.values()];
   }
   return cfg;
 }
@@ -351,7 +364,7 @@ export class PanoViewer {
       // Keep the same world direction if the two panoramas face differently.
       yawShift: (scene.heading ?? 0) - (this.scene.heading ?? 0),
     };
-    this.arrowLayer.classList.add('pv-hidden');
+    this.markerLayer.classList.add('pv-hidden');
   }
 
   /** Navigate towards the direction under the given client coordinates. */
@@ -372,12 +385,12 @@ export class PanoViewer {
     c.tabIndex = 0;
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'pv-canvas';
-    this.arrowLayer = document.createElement('div');
-    this.arrowLayer.className = 'pv-arrows';
+    this.markerLayer = document.createElement('div');
+    this.markerLayer.className = 'pv-markers';
     this.status = document.createElement('div');
     this.status.className = 'pv-status';
     this.status.textContent = 'Loading…';
-    c.append(this.canvas, this.arrowLayer, this.status);
+    c.append(this.canvas, this.markerLayer, this.status);
     if (this.debug) {
       this.debugBox = document.createElement('pre');
       this.debugBox.className = 'pv-debug';
@@ -390,19 +403,18 @@ export class PanoViewer {
     this.status.classList.toggle('pv-hidden', !text);
   }
 
-  _buildArrows() {
-    this.arrowLayer.replaceChildren();
-    this.arrows = [];
-    if (!this.cfg.navigation.arrows) return;
+  _buildMarkers() {
+    this.markerLayer.replaceChildren();
+    this.markers = [];
+    if (!this.cfg.navigation.markers) return;
     for (const link of this.scene.links || []) {
       const el = document.createElement('div');
-      el.className = 'pv-arrow';
-      el.innerHTML =
-        '<svg viewBox="-24 -24 48 48"><path d="M-17 9 L0 -9 L17 9" /></svg>';
+      el.className = 'pv-marker';
+      el.innerHTML = '<svg viewBox="-24 -24 48 48"><circle r="18" /></svg>';
       el.title = this.cfg.scenes[link.scene]?.title || link.scene;
       el._link = link;
-      this.arrowLayer.append(el);
-      this.arrows.push(el);
+      this.markerLayer.append(el);
+      this.markers.push(el);
     }
   }
 
@@ -491,8 +503,8 @@ export class PanoViewer {
 
   _enterScene(sceneId) {
     this.sceneId = sceneId;
-    this._buildArrows();
-    this.arrowLayer.classList.remove('pv-hidden');
+    this._buildMarkers();
+    this.markerLayer.classList.remove('pv-hidden');
     this.dirty = true;
     // Keep only the current scene and its neighbours in the image cache, and
     // start fetching the neighbours so the next move is instant.
@@ -579,12 +591,28 @@ export class PanoViewer {
     return { yaw: Math.atan2(x, z) / DEG, pitch: Math.asin(y / len) / DEG };
   }
 
+  /**
+   * The link a double-click towards `yaw` goes to. First the link whose yaw
+   * is closest to the click (within its tolerance); then, if other links lie
+   * in the same direction as that one (within `sameDirection` degrees of it),
+   * the nearest of them wins, so you move one step at a time.
+   */
   _linkForYaw(yaw) {
-    let best = null, bestDiff = Infinity;
-    for (const link of this.scene?.links || []) {
+    const n = this.cfg.navigation;
+    const links = this.scene?.links || [];
+    let aimed = null, aimedDiff = Infinity;
+    for (const link of links) {
       const diff = Math.abs(wrapDeg(link.yaw - yaw));
-      const tol = link.tolerance ?? this.cfg.navigation.tolerance;
-      if (diff <= tol && diff < bestDiff) { best = link; bestDiff = diff; }
+      if (diff <= (link.tolerance ?? n.tolerance) && diff < aimedDiff) {
+        aimed = link;
+        aimedDiff = diff;
+      }
+    }
+    if (!aimed) return null;
+    let best = aimed;
+    for (const link of links) {
+      if (Math.abs(wrapDeg(link.yaw - aimed.yaw)) > n.sameDirection) continue;
+      if ((link.distance ?? Infinity) < (best.distance ?? Infinity)) best = link;
     }
     return best;
   }
@@ -691,38 +719,50 @@ export class PanoViewer {
       gl.uniform1f(this.u.uMix, 0);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (t === null) this._placeArrows(f);
+    if (t === null) this._placeMarkers(f);
     if (this.debugBox) this._updateDebug(f);
   }
 
-  _placeArrows(f) {
-    if (!this.arrows?.length) return;
-    // Arrows lie on the floor; if that is below the screen, raise them so
-    // they stay just above the bottom edge.
-    const bottom = this.pitch - this.vfov / 2;
-    const pitch = Math.max(this.cfg.navigation.arrowPitch, bottom + this.vfov * 0.12);
-    for (const el of this.arrows) {
-      const yaw = el._link.yaw;
+  _placeMarkers(f) {
+    if (!this.markers?.length) return;
+    const n = this.cfg.navigation;
+    // Each marker is a circle lying on the floor where the linked camera
+    // stands: a near link sits low, large and round; a far one sits near the
+    // horizon, smaller and flatter. Sizes are relative to a link at
+    // referenceDistance. Markers stay on the floor even when off-screen.
+    const pos = this.scene.position;
+    const h = pos ? pos[2] - (this.scene.floor ?? n.floorHeight) : NaN;
+    const refSlant = Math.hypot(n.referenceDistance, h);
+    for (const el of this.markers) {
+      const { yaw, distance } = el._link;
+      let pitch = n.markerPitch, size = 1, flatten = 0.6;
+      if (h > 0 && distance > 0) {
+        pitch = -Math.atan2(h, distance) / DEG;
+        size = clamp(refSlant / Math.hypot(distance, h), 0.55, 1.6);
+        flatten = clamp(Math.sin(-pitch * DEG), 0.2, 1);
+      }
       const p = this._project(yaw, pitch, f);
       const q = this._project(yaw, pitch + 3, f);
-      if (!p || !q || Math.abs(p[0]) > 1.1 || Math.abs(p[1]) > 1.1) {
+      if (!p || !q || Math.abs(p[0]) > 1.2 || Math.abs(p[1]) > 1.2) {
         el.style.display = 'none';
         continue;
       }
       const x = ((p[0] + 1) / 2) * this.width;
       const y = ((1 - p[1]) / 2) * this.height;
+      // Squash along the direction pointing away from the viewer on screen.
       const dx = (q[0] - p[0]) * this.width, dy = -(q[1] - p[1]) * this.height;
       const angle = Math.atan2(dy, dx) / DEG + 90;
       el.style.display = '';
-      el.style.transform = `translate(${x}px, ${y}px) rotate(${angle}deg) scaleY(0.6)`;
+      el.style.transform =
+        `translate(${x}px, ${y}px) rotate(${angle}deg) scale(${size}, ${size * flatten})`;
     }
   }
 
   _highlightAt(clientX, clientY) {
-    if (!this.arrows?.length) return;
+    if (!this.markers?.length) return;
     const dir = this._screenToYawPitch(clientX, clientY);
     const link = dir && this._linkForYaw(dir.yaw);
-    for (const el of this.arrows) el.classList.toggle('pv-active', el._link === link);
+    for (const el of this.markers) el.classList.toggle('pv-active', el._link === link);
     this.container.classList.toggle('pv-can-move', !!link);
   }
 
@@ -856,10 +896,10 @@ export class PanoViewer {
       this.lastClick = this._screenToYawPitch(e.clientX, e.clientY);
       this.dirty = true;
     }
-    // A single click/tap on an arrow moves there directly.
-    const arrow = g.target?.closest?.('.pv-arrow');
-    if (arrow) {
-      this.goTo(arrow._link.scene, { link: arrow._link });
+    // A single click/tap on a marker moves there directly.
+    const marker = g.target?.closest?.('.pv-marker');
+    if (marker) {
+      this.goTo(marker._link.scene, { link: marker._link });
       return true;
     }
     const now = performance.now();

@@ -12,10 +12,16 @@ output file is named after the camera without that prefix:
 so the camera name (minus the prefix) is the scene id / file name used in
 tour.json.
 
-Every run also writes each rendered camera's floor position and heading to
-tour/cameras.json (merged with what is already there), which the viewer uses
-to work out the yaw and distance of every link. To refresh only that file
-after moving cameras, without rendering:
+Every run also writes tour/cameras.json, which the viewer uses for
+navigation:
+  - each rendered camera's position, heading and floor height (merged with
+    what is already in the file);
+  - the links between all pano cameras, found by line of sight: two cameras
+    are linked when a corridor of rays between them is clear at several
+    heights (so you can walk there, not just see there) and they are at most
+    --link-max-distance apart. Glass is seen through. tour.json can add or
+    remove links on top of these.
+To refresh only that file after moving cameras, without rendering:
 
     blender -b path/to/scene.blend --python render_tour.py -- --positions-only
 
@@ -29,11 +35,18 @@ Useful options (everything after the lone "--" goes to this script):
     --list                                     list cameras and exit (no render)
     --positions-only                           write cameras.json, no render
     --positions-file tour/cameras.json         where to write positions
+    --no-links                                 do not compute links
+    --link-max-distance 4                      longest link (metres)
+    --link-heights 0.3 0.6 1.0 1.5             ray heights above the floor
+    --link-width 0.2                           side offset of the outer rays
+    --see-through glass                        material name parts treated
+                                               as transparent
 """
 import argparse
 import json
 import math
 import os
+import re
 import sys
 import time
 
@@ -59,6 +72,15 @@ def parse_args():
                    help="only write camera positions, do not render")
     p.add_argument("--positions-file", default="tour/cameras.json",
                    help="JSON file receiving camera positions and headings")
+    p.add_argument("--no-links", action="store_true",
+                   help="do not compute links by line of sight")
+    p.add_argument("--link-max-distance", type=float, default=4.0)
+    p.add_argument("--link-heights", type=float, nargs="+",
+                   default=[0.3, 0.6, 1.0, 1.5])
+    p.add_argument("--link-width", type=float, default=0.2)
+    p.add_argument("--see-through", nargs="*", default=["glass"],
+                   help="materials whose name contains one of these "
+                        "(case-insensitive) do not block links")
     return p.parse_args(argv)
 
 
@@ -96,32 +118,130 @@ def scene_id(cam, prefix):
     return cam.name[len(prefix):] if cam.name.startswith(prefix) else cam.name
 
 
-def write_positions(cams, prefix, path):
-    """Merge each camera's position and heading into the positions file.
+class LineOfSight:
+    """Ray casts through the evaluated scene, ignoring see-through surfaces."""
+
+    def __init__(self, see_through):
+        self.scene = bpy.context.scene
+        self.depsgraph = bpy.context.evaluated_depsgraph_get()
+        self.see_through = [n.lower() for n in see_through]
+
+    def _transparent(self, obj, face):
+        if obj.hide_render:
+            return True
+        ev = obj.evaluated_get(self.depsgraph)
+        try:
+            slot = ev.data.polygons[face].material_index
+            mat = ev.material_slots[slot].material
+        except (AttributeError, IndexError):
+            return False
+        if mat is None:
+            return False
+        if any(n in mat.name.lower() for n in self.see_through):
+            return True
+        if mat.use_nodes and mat.node_tree:
+            for node in mat.node_tree.nodes:
+                if node.type in ("BSDF_GLASS", "BSDF_REFRACTION"):
+                    return True
+                if node.type == "BSDF_PRINCIPLED":
+                    for key in ("Transmission Weight", "Transmission"):
+                        sock = node.inputs.get(key)
+                        if sock and not sock.is_linked and sock.default_value > 0.5:
+                            return True
+        return False
+
+    def hit(self, origin, direction, distance):
+        """First opaque hit (location) along the ray, or None."""
+        direction = direction.normalized()
+        o, left = origin.copy(), distance
+        for _ in range(16):
+            ok, loc, _n, face, obj, _m = self.scene.ray_cast(
+                self.depsgraph, o, direction, distance=left)
+            if not ok:
+                return None
+            if not self._transparent(obj, face):
+                return loc
+            left -= (loc - o).length + 1e-3
+            if left <= 0:
+                return None
+            o = loc + direction * 1e-3
+        return o
+
+    def clear(self, a, b):
+        return self.hit(a, b - a, (b - a).length) is None
+
+
+def find_links(cams, prefix, floors, los, a):
+    """Pairs of scene ids with a walkable line of sight between them.
+
+    For each height, three parallel rays (centre and +-link_width sideways)
+    run from one camera's floor spot to the other's; a height passes when at
+    least two of them are clear, and the pair is linked when every height
+    passes. The side rays stop a doorframe edge or a single chair leg from
+    deciding alone; the low heights catch furniture you can see over but not
+    walk through.
+    """
+    links = []
+    for i, A in enumerate(cams):
+        for B in cams[i + 1:]:
+            pa, pb = A.matrix_world.translation, B.matrix_world.translation
+            flat = Vector((pb.x - pa.x, pb.y - pa.y, 0))
+            if flat.length > a.link_max_distance or flat.length < 1e-6:
+                continue
+            side = Vector((-flat.y, flat.x, 0)).normalized() * a.link_width
+            ok = True
+            for h in a.link_heights:
+                ra = Vector((pa.x, pa.y, floors[A.name] + h))
+                rb = Vector((pb.x, pb.y, floors[B.name] + h))
+                clear = sum(los.clear(ra + side * k, rb + side * k) for k in (-1, 0, 1))
+                if clear < 2:
+                    ok = False
+                    break
+            if ok:
+                links.append(sorted([scene_id(A, prefix), scene_id(B, prefix)]))
+    return sorted(links)
+
+
+def write_positions(cams, all_cams, a):
+    """Write camera positions, headings, floors and links to the positions file.
 
     position: Blender world coordinates in metres.
     heading:  direction of the panorama's centre (yaw 0), in degrees
               counter-clockwise from +X seen from above (atan2(y, x)).
+    floor:    z of the first surface below the camera (rugs count).
+    links:    recomputed from all pano cameras on every run.
     """
-    path = os.path.abspath(path)
+    path = os.path.abspath(a.positions_file)
     data = {}
     if os.path.exists(path):
         with open(path) as f:
             data = json.load(f)
+    los = LineOfSight(a.see_through)
+    floors = {}
+    for cam in all_cams:
+        p = cam.matrix_world.translation
+        hit = los.hit(p, Vector((0, 0, -1)), 10.0)
+        floors[cam.name] = hit.z if hit is not None else 0.0
     scenes = data.setdefault("scenes", {})
     for cam in cams:
         m = cam.matrix_world
         fwd = m.to_3x3() @ Vector((0, 0, -1))   # camera looks down local -Z
-        scenes[scene_id(cam, prefix)] = {
+        scenes[scene_id(cam, a.prefix)] = {
             "position": [round(v, 4) for v in m.translation],
             "heading": round(math.degrees(math.atan2(fwd.y, fwd.x)), 3),
+            "floor": round(floors[cam.name], 4),
         }
     data["scenes"] = dict(sorted(scenes.items()))
+    if not a.no_links:
+        data["links"] = find_links(all_cams, a.prefix, floors, los, a)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    print(f"Wrote {len(cams)} camera position(s) to {path}")
+        txt = json.dumps(data, indent=2)
+        # One link per line.
+        txt = re.sub(r'\[\s*("[^"]+"),\s*("[^"]+")\s*\]', r"[\1, \2]", txt)
+        f.write(txt + "\n")
+    links = "" if a.no_links else f" and {len(data['links'])} link(s)"
+    print(f"Wrote {len(cams)} camera position(s){links} to {path}")
 
 
 def main():
@@ -145,7 +265,11 @@ def main():
     if not cams:
         sys.exit(f"No cameras found (prefix '{a.prefix}'). Nothing to render.")
 
-    write_positions(cams, a.prefix, a.positions_file)
+    all_cams = sorted(
+        {o for o in bpy.data.objects
+         if o.type == "CAMERA" and o.name.startswith(a.prefix)} | set(cams),
+        key=lambda o: o.name)
+    write_positions(cams, all_cams, a)
     if a.positions_only:
         return
 
