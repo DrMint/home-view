@@ -50,6 +50,7 @@ const DEFAULTS = {
     zoom: 1.6,           // how much the view "flies" forward during a transition
     arrows: true,        // draw direction arrows on the floor
     arrowPitch: -35,     // where the arrows sit (deg), raised if off-screen
+    zoomSmoothing: 90,   // wheel zoom easing time constant (ms); 0 = instant
   },
 };
 
@@ -559,6 +560,7 @@ export class PanoViewer {
       this.dirty = true;
     }
     if (this.keys?.size) this._applyKeys(dt);
+    if (this.zoomTarget != null) this._stepZoom(dt);
 
     let t = null;
     if (this.transition) {
@@ -670,6 +672,7 @@ export class PanoViewer {
       c.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.velocity.yaw = this.velocity.pitch = 0;
+      this.zoomTarget = null;
       if (pointers.size === 1) {
         this.dragging = true;
         gesture = {
@@ -743,8 +746,13 @@ export class PanoViewer {
     c.addEventListener('wheel', e => {
       e.preventDefault();
       const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
-      const tan = Math.tan((this.vfov * DEG) / 2) * Math.exp(delta * 0.0015);
-      this.setView({ vfov: (2 * Math.atan(tan)) / DEG });
+      // Accumulate into a target that the render loop eases towards, so a
+      // wheel notch glides instead of jumping. Clamping the target keeps
+      // scrolling past a limit from building up lag when reversing.
+      const [lo, hi] = this._vfovBounds();
+      const from = this.zoomTarget ?? this.vfov;
+      const tan = Math.tan((from * DEG) / 2) * Math.exp(delta * 0.0015);
+      this.zoomTarget = clamp((2 * Math.atan(tan)) / DEG, lo, hi);
     }, { passive: false });
 
     this.keys = new Set();
@@ -753,6 +761,7 @@ export class PanoViewer {
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '+', '=', '-', '_'].includes(k)) {
         e.preventDefault();
         this.keys.add(k);
+        if (!k.startsWith('Arrow')) this.zoomTarget = null;
       }
     });
     c.addEventListener('keyup', e => this.keys.delete(e.key));
@@ -776,6 +785,20 @@ export class PanoViewer {
       return true;
     }
     return false;
+  }
+
+  /** Ease vfov towards zoomTarget, exponentially in tan(vfov/2) (= zoom factor). */
+  _stepZoom(dt) {
+    const toLog = v => Math.log(Math.tan((v * DEG) / 2));
+    const cur = toLog(this.vfov), target = toLog(this.zoomTarget);
+    const tau = this.cfg.navigation.zoomSmoothing;
+    const k = tau > 0 ? 1 - Math.exp(-dt / tau) : 1;
+    if (Math.abs(target - cur) < 1e-3) {
+      this.setView({ vfov: this.zoomTarget });
+      this.zoomTarget = null;
+    } else {
+      this.setView({ vfov: (2 * Math.atan(Math.exp(lerp(cur, target, k)))) / DEG });
+    }
   }
 
   _applyKeys(dt) {
