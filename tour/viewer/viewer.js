@@ -57,6 +57,7 @@ const DEFAULTS = {
     scale: 1,           // size multiplier for compass, zoom gauge and button
     zoom: true,         // camcorder-style zoom gauge, top right
     fullscreen: true,   // fullscreen toggle, far top right (if supported)
+    motion: true,       // look around by turning the device, top left (if supported)
   },
   vignette: {
     // Darkening by angle away from the view direction, so it only shows when
@@ -168,6 +169,40 @@ const dirFromYawPitch = (yaw, pitch) => [
   Math.sin(pitch),
   Math.cos(pitch) * Math.cos(yaw),
 ];
+
+/**
+ * Where the back of the device points, from a deviceorientation event.
+ *
+ * alpha/beta/gamma follow the W3C spec (intrinsic Z-X'-Y'' rotation of the
+ * device frame: x right, y up the screen, z out of the screen, relative to
+ * east-north-up). The camera looks out of the back, along -z. Returns
+ * heading (degrees clockwise, relative to whatever alpha 0 is) and pitch.
+ * Looking straight up or down, the heading comes from the top edge of the
+ * screen instead, so it stays stable there; `screenAngle` says which device
+ * edge is currently the top (screen.orientation.angle).
+ */
+export function deviceView(alpha, beta, gamma, screenAngle = 0) {
+  const a = alpha * DEG, b = beta * DEG, g = gamma * DEG;
+  const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+  const cg = Math.cos(g), sg = Math.sin(g);
+  // Rotation device -> world (rows).
+  const R = [
+    [ca * cg - sa * sb * sg, -cb * sa, ca * sg + cg * sa * sb],
+    [cg * sa + ca * sb * sg, ca * cb, sa * sg - ca * cg * sb],
+    [-cb * sg, sb, cb * cg],
+  ];
+  const apply = v => R.map(r => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+  const f = apply([0, 0, -1]);                       // view direction
+  const t = screenAngle * DEG;
+  const u = apply([Math.sin(t), Math.cos(t), 0]);    // top of the screen
+  // Horizontal heading: the view direction, plus the screen top when
+  // looking down (or minus it when looking up), where the view is vertical.
+  const hx = f[0] - f[2] * u[0], hy = f[1] - f[2] * u[1];
+  return {
+    heading: Math.atan2(hx, hy) / DEG,
+    pitch: Math.asin(clamp(f[2], -1, 1)) / DEG,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Shaders
@@ -470,7 +505,11 @@ export class PanoViewer {
       update();
       this.topRight.append(btn);
     }
-    c.append(this.canvas, this.markerLayer, this.compass, this.topRight, this.status);
+    // Top-left group: motion control, mirroring the fullscreen toggle.
+    this.topLeft = document.createElement('div');
+    this.topLeft.className = 'pv-topleft';
+    if (this.cfg.overlay.motion) this._setupMotion();
+    c.append(this.canvas, this.markerLayer, this.compass, this.topRight, this.topLeft, this.status);
     if (this.debug) {
       // Bottom-left panel: live view values, then effect toggles.
       const panel = document.createElement('div');
@@ -526,6 +565,71 @@ export class PanoViewer {
       this.markerLayer.append(el);
       this.markers.push(el);
     }
+  }
+
+  /**
+   * Motion control: shows a toggle only where orientation data really
+   * arrives (or, on iOS, where it can be asked for). While on, turning the
+   * device turns the view; the view's current yaw is kept as the start.
+   */
+  _setupMotion() {
+    if (!('DeviceOrientationEvent' in window) || !window.isSecureContext) return;
+    const needsPermission = typeof DeviceOrientationEvent.requestPermission === 'function';
+    const m = this.motion = { on: false, offset: 0, view: null, button: null };
+
+    const onOrientation = e => {
+      if (e.alpha == null || e.beta == null || e.gamma == null) return;
+      const angle = screen.orientation?.angle ?? window.orientation ?? 0;
+      const view = deviceView(e.alpha, e.beta, e.gamma, angle);
+      if (m.on && !m.view) m.offset = this.yaw - view.heading;   // keep current yaw
+      m.view = view;
+    };
+
+    const btn = document.createElement('button');
+    btn.className = 'pv-motion';
+    btn.type = 'button';
+    btn.title = btn.ariaLabel = 'Look around by moving your device';
+    // A phone with turning arrows on both sides.
+    btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<rect x="8.5" y="5" width="7" height="14" rx="1.5" />' +
+      '<path d="M4.5 8.5a8 8 0 0 0 0 7M3 14l1.5 1.8L6.3 14" />' +
+      '<path d="M19.5 15.5a8 8 0 0 0 0-7M21 10l-1.5-1.8L17.7 10" /></svg>';
+    for (const t of ['pointerdown', 'pointerup', 'dblclick']) {
+      btn.addEventListener(t, e => e.stopPropagation());
+    }
+    const setOn = on => {
+      m.on = on;
+      m.view = null;
+      this.velocity.yaw = this.velocity.pitch = 0;
+      btn.classList.toggle('pv-on', on);
+      btn.ariaPressed = String(on);
+      if (on) window.addEventListener('deviceorientation', onOrientation);
+      else window.removeEventListener('deviceorientation', onOrientation);
+    };
+    btn.addEventListener('click', async () => {
+      btn.blur();
+      if (m.on) return setOn(false);
+      if (needsPermission) {
+        try {
+          if (await DeviceOrientationEvent.requestPermission() !== 'granted') return;
+        } catch { return; }
+      }
+      setOn(true);
+    });
+    m.button = btn;
+
+    if (needsPermission) {
+      this.topLeft.append(btn);   // iOS: only knowable after asking
+      return;
+    }
+    // Elsewhere, desktops often expose the API without a sensor: show the
+    // button only once a real reading has come in.
+    const probe = e => {
+      if (e.alpha == null && e.beta == null) return;
+      window.removeEventListener('deviceorientation', probe);
+      this.topLeft.append(btn);
+    };
+    window.addEventListener('deviceorientation', probe);
   }
 
   // ---- WebGL -------------------------------------------------------------
@@ -764,7 +868,8 @@ export class PanoViewer {
     // place beside the (centred) compass, which narrows if it must; the zoom
     // gauge is only shown when there is room for it too.
     const margin = 16, spacing = 12;   // screen edge / gap to the compass
-    const buttonW = this.topRight.querySelector('.pv-fullscreen') ? 34 * k : 0;
+    const hasButton = this.topRight.querySelector('.pv-fullscreen') || this.motion;
+    const buttonW = hasButton ? 34 * k : 0;
     const gaugeW = 130 * k + (buttonW ? 10 * k : 0);
     const compassShown = this.cfg.compass.show;
     let cw = Math.min(this.cfg.compass.width * k, this.width - 24);
@@ -789,6 +894,15 @@ export class PanoViewer {
     const dt = Math.min(64, now - (this._last || now));
     this._last = now;
 
+    if (this.motion?.on && this.motion.view) {
+      // Ease towards the device's view: smooths sensor jitter without lag.
+      const m = this.motion, e = 1 - Math.exp(-dt / 45);
+      const yaw = m.view.heading + m.offset;
+      this.setView({
+        yaw: this.yaw + wrapDeg(yaw - this.yaw) * e,
+        pitch: this.pitch + (m.view.pitch - this.pitch) * e,
+      });
+    }
     if (!this.dragging && (this.velocity.yaw || this.velocity.pitch)) {
       this.yaw += this.velocity.yaw * dt;
       this.pitch += this.velocity.pitch * dt;
@@ -819,6 +933,7 @@ export class PanoViewer {
       this.texB = null;
       const id = this.transition.sceneId;
       this.yaw = wrapDeg(this.yaw + this.transition.yawShift);
+      if (this.motion) this.motion.offset += this.transition.yawShift;
       this.transition = null;
       this._enterScene(id);
       this._render(null);
@@ -1072,6 +1187,7 @@ export class PanoViewer {
         gesture = {
           x: e.clientX, y: e.clientY, yaw: this.yaw, pitch: this.pitch,
           moved: 0, t: performance.now(), target: e.target,
+          motionOffset: this.motion?.offset ?? 0,
         };
         samples = [{ t: e.timeStamp, yaw: this.yaw, pitch: this.pitch }];
       } else if (pointers.size === 2) {
@@ -1093,6 +1209,12 @@ export class PanoViewer {
         gesture.moved = Math.max(gesture.moved, Math.hypot(dx, dy));
         // Degrees per pixel at the centre of the view: the image follows the finger.
         const k = (2 * Math.tan((this.vfov * DEG) / 2)) / this.height / DEG;
+        if (this.motion?.on) {
+          // With motion control, a horizontal drag re-aims which way is
+          // "ahead"; the pitch keeps following the device.
+          this.motion.offset = gesture.motionOffset - dx * k;
+          return;
+        }
         this.setView({ yaw: gesture.yaw - dx * k, pitch: gesture.pitch + dy * k });
         samples.push({ t: e.timeStamp, yaw: this.yaw, pitch: this.pitch });
         while (samples.length > 2 && e.timeStamp - samples[0].t > 80) samples.shift();
@@ -1121,7 +1243,8 @@ export class PanoViewer {
           : { t: performance.now(), x: e.clientX, y: e.clientY };
         return;
       }
-      // Inertia.
+      // Inertia (not while the device drives the view).
+      if (this.motion?.on) return;
       const first = samples[0], last = samples[samples.length - 1];
       if (first && last && last.t - first.t > 5 && e.timeStamp - last.t < 60) {
         const dt = last.t - first.t;

@@ -87,7 +87,17 @@
   gap: calc(10px * var(--pv-scale, 1));
   pointer-events: none;
 }
-.pv-fullscreen {
+.pv-topleft {
+  position: absolute;
+  top: max(18px, calc(env(safe-area-inset-top) + 8px));
+  left: max(16px, calc(env(safe-area-inset-left) + 8px));
+  display: flex;
+  pointer-events: none;
+}
+.pv-motion.pv-on { background: rgba(255, 255, 255, 0.22); }
+.pv-motion.pv-on:hover { background: rgba(255, 255, 255, 0.3); }
+.pv-fullscreen,
+.pv-motion {
   pointer-events: auto;
   width: calc(34px * var(--pv-scale, 1));
   height: calc(34px * var(--pv-scale, 1));
@@ -99,16 +109,21 @@
   cursor: pointer;
   transition: background 0.15s;
 }
-.pv-fullscreen:hover { background: rgba(255, 255, 255, 0.12); }
-.pv-fullscreen:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.8); }
-.pv-fullscreen svg {
+.pv-fullscreen:hover,
+.pv-motion:hover { background: rgba(255, 255, 255, 0.12); }
+.pv-fullscreen:focus-visible,
+.pv-motion:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.8); }
+.pv-fullscreen svg,
+.pv-motion svg {
   display: block;
   width: 100%;
   height: 100%;
   overflow: visible;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
 }
-.pv-fullscreen path {
+.pv-fullscreen path,
+.pv-motion path,
+.pv-motion rect {
   fill: none;
   stroke: #fff;
   stroke-width: 2;
