@@ -54,7 +54,10 @@ const DEFAULTS = {
   navigation: {
     tolerance: 35,       // max yaw distance (deg) between a click and a link
     duration: 800,       // transition length (ms)
-    zoom: 1.6,           // how much the view "flies" forward during a transition
+    zoom: 1.6,           // how much the view "flies" forward during a transition,
+                         // for a link at referenceDistance (or with no distance)
+    referenceDistance: 2, // link distance (scene units, e.g. metres) that gets `zoom`
+    maxZoom: 4,          // cap for very distant links
     arrows: true,        // draw direction arrows on the floor
     arrowPitch: -35,     // where the arrows sit (deg), raised if off-screen
     zoomSmoothing: 90,   // wheel zoom easing time constant (ms); 0 = instant
@@ -298,6 +301,7 @@ export class PanoViewer {
       start: performance.now(),
       sceneId,
       anchor: this._anchorFor(yaw),
+      zoom: this._transitionZoom(link),
     };
     this.arrowLayer.classList.add('pv-hidden');
   }
@@ -537,6 +541,16 @@ export class PanoViewer {
     return best;
   }
 
+  /**
+   * How far the view flies in during a transition. Zoom compounds with
+   * distance: twice the reference distance gives zoom², half gives √zoom.
+   */
+  _transitionZoom(link) {
+    const n = this.cfg.navigation;
+    if (!link || !(link.distance >= 0)) return n.zoom;
+    return clamp(Math.pow(n.zoom, link.distance / n.referenceDistance), 1, n.maxZoom);
+  }
+
   /** Where the "fly forward" zoom is centred: the horizon in that direction. */
   _anchorFor(yaw) {
     const p = this._project(yaw, 0);
@@ -611,7 +625,7 @@ export class PanoViewer {
     gl.bindTexture(gl.TEXTURE_2D, this.texA);
     if (t !== null) {
       const e = easeInOut(t);
-      const k = this.cfg.navigation.zoom;
+      const k = this.transition.zoom;
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.texB);
       gl.uniform2f(this.u.uAnchor, ...this.transition.anchor);
