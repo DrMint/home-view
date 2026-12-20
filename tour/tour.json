@@ -1,0 +1,266 @@
+{
+  "default": {
+    "firstScene": "entryway-1",
+    "sceneFadeDuration": 800,
+    "autoLoad": true,
+    "compass": true,
+    "northOffset": -137.4,
+    "hotSpotDebug": false,
+    "minHfov": 70,
+    "maxHfov": 130
+  },
+  "scenes": {
+    "entryway-1": {
+      "type": "equirectangular",
+      "panorama": "panoramas/entryway-1.jpg",
+      "yaw": 0,
+      "pitch": -20,
+      "hfov": 110,
+      "hotSpots": [
+        {
+          "type": "scene",
+          "sceneId": "entryway-2",
+          "pitch": -48,
+          "yaw": 5,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        }
+      ]
+    },
+    "entryway-2": {
+      "type": "equirectangular",
+      "panorama": "panoramas/entryway-2.jpg",
+      "yaw": 0,
+      "pitch": 0,
+      "hfov": 100,
+      "hotSpots": [
+        {
+          "type": "scene",
+          "sceneId": "entryway-3",
+          "pitch": -40,
+          "yaw": 0,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        },
+        {
+          "type": "scene",
+          "sceneId": "entryway-1",
+          "pitch": -45,
+          "yaw": -170,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        }
+      ]
+    },
+    "entryway-3": {
+      "type": "equirectangular",
+      "panorama": "panoramas/entryway-3.jpg",
+      "yaw": 0,
+      "pitch": 0,
+      "hfov": 100,
+      "hotSpots": [
+        {
+          "type": "scene",
+          "sceneId": "entryway-2",
+          "pitch": -40,
+          "yaw": 180,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        },
+        {
+          "type": "scene",
+          "sceneId": "living-room-1",
+          "pitch": -40,
+          "yaw": 0,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        },
+        {
+          "type": "scene",
+          "sceneId": "kitchen-1",
+          "pitch": -40,
+          "yaw": 96.8,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        }
+      ]
+    },
+    "kitchen-1": {
+      "type": "equirectangular",
+      "panorama": "panoramas/kitchen-1.jpg",
+      "yaw": 0,
+      "pitch": 0,
+      "hfov": 100,
+      "hotSpots": [
+        {
+          "type": "scene",
+          "sceneId": "entryway-3",
+          "pitch": -41,
+          "yaw": -79,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        },
+        {
+          "type": "scene",
+          "sceneId": "kitchen-2",
+          "pitch": -38,
+          "yaw": 180,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        }
+      ]
+    },
+    "kitchen-2": {
+      "type": "equirectangular",
+      "panorama": "panoramas/kitchen-2.jpg",
+      "yaw": 0,
+      "pitch": 0,
+      "hfov": 100,
+      "hotSpots": [
+        {
+          "type": "scene",
+          "sceneId": "kitchen-1",
+          "pitch": -38,
+          "yaw": 0,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        },
+        {
+          "type": "scene",
+          "sceneId": "kitchen-3",
+          "pitch": -48,
+          "yaw": 123,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        }
+      ]
+    },
+    "kitchen-3": {
+      "type": "equirectangular",
+      "panorama": "panoramas/kitchen-3.jpg",
+      "yaw": 0,
+      "pitch": 0,
+      "hfov": 100,
+      "hotSpots": [
+        {
+          "type": "scene",
+          "sceneId": "kitchen-2",
+          "pitch": -48,
+          "yaw": -57,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        }
+      ]
+    },
+    "living-room-1": {
+      "type": "equirectangular",
+      "panorama": "panoramas/living-room-1.jpg",
+      "yaw": 0,
+      "pitch": 0,
+      "hfov": 100,
+      "hotSpots": [
+        {
+          "type": "scene",
+          "sceneId": "living-room-2",
+          "pitch": -40,
+          "yaw": -6,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        },
+        {
+          "type": "scene",
+          "sceneId": "entryway-3",
+          "pitch": -40,
+          "yaw": 180,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        }
+      ]
+    },
+    "living-room-2": {
+      "type": "equirectangular",
+      "panorama": "panoramas/living-room-2.jpg",
+      "yaw": 0,
+      "pitch": 0,
+      "hfov": 100,
+      "hotSpots": [
+        {
+          "type": "scene",
+          "sceneId": "living-room-3",
+          "pitch": -41.59,
+          "yaw": -70,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        },
+        {
+          "type": "scene",
+          "sceneId": "living-room-1",
+          "pitch": -40,
+          "yaw": 170,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        }
+      ]
+    },
+    "living-room-3": {
+      "type": "equirectangular",
+      "panorama": "panoramas/living-room-3.jpg",
+      "yaw": 0,
+      "pitch": 0,
+      "hfov": 100,
+      "hotSpots": [
+        {
+          "type": "scene",
+          "sceneId": "living-room-2",
+          "pitch": -42,
+          "yaw": 110,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        },
+        {
+          "type": "scene",
+          "sceneId": "living-room-4",
+          "pitch": -30,
+          "yaw": -64,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        }
+      ]
+    },
+    "living-room-4": {
+      "type": "equirectangular",
+      "panorama": "panoramas/living-room-4.jpg",
+      "yaw": 0,
+      "pitch": 0,
+      "hfov": 100,
+      "hotSpots": [
+        {
+          "type": "scene",
+          "sceneId": "living-room-3",
+          "pitch": -30,
+          "yaw": 118,
+          "targetYaw": "same",
+          "targetPitch": "same",
+          "targetHfov": "same"
+        }
+      ]
+    }
+  }
+}

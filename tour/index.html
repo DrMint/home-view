@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>360 tour</title>
+<link rel="stylesheet" href="lib/pannellum.css">
+<style>html,body,#panorama{width:100%;height:100%;margin:0;background:#111}</style>
+</head>
+<body>
+<div id="panorama"></div>
+<script src="lib/pannellum.js"></script>
+<script>
+// Pannellum's hfov is a *horizontal* field of view, so the same value looks
+// very different in a tall phone window and a wide monitor. Everything here is
+// therefore chosen on the vertical axis (what a viewer perceives as "zoom")
+// and converted to hfov using the viewport's current aspect ratio, including
+// the zoom limits.
+const TARGET_VFOV = 75;          // degrees, vertical FOV at first load
+const MIN_VFOV = 40;             // most zoomed in
+const MAX_VFOV = 100;             // most zoomed out
+const MAX_HFOV_CAP = 140;        // rectilinear stretching gets ugly beyond this
+
+const rad = d => d * Math.PI / 180;
+const deg = r => r * 180 / Math.PI;
+const hfovFromVfov = (v, aspect) => deg(2 * Math.atan(Math.tan(rad(v) / 2) * aspect));
+const vfovFromHfov = (h, aspect) => deg(2 * Math.atan(Math.tan(rad(h) / 2) / aspect));
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+
+fetch('tour.json').then(r => r.json()).then(cfg => {
+  const el = document.getElementById('panorama');
+  const aspect = () => el.clientWidth / el.clientHeight;
+  const bounds = a => [
+    hfovFromVfov(MIN_VFOV, a),
+    Math.min(MAX_HFOV_CAP, hfovFromVfov(MAX_VFOV, a)),
+  ];
+
+  const [lo0, hi0] = bounds(aspect());
+  cfg.default.minHfov = lo0;
+  cfg.default.maxHfov = hi0;
+  const initial = clamp(hfovFromVfov(TARGET_VFOV, aspect()), lo0, hi0);
+  for (const scene of Object.values(cfg.scenes)) scene.hfov = initial;  // overrides tour.json
+
+  const viewer = pannellum.viewer('panorama', cfg);
+
+  // Re-apply the zoom limits for the current aspect ratio. Pannellum resets
+  // them from the config whenever a scene loads, so this runs on every load.
+  const applyBounds = () => {
+    const [lo, hi] = bounds(aspect());
+    viewer.setHfovBounds([lo, hi]);
+    viewer.setHfov(clamp(viewer.getHfov(), lo, hi), false);
+  };
+  viewer.on('load', applyBounds);
+  viewer.on('scenechange', applyBounds);
+
+  // On resize / rotation keep the vertical FOV (the zoom level the user
+  // chose) constant, and update the limits to match the new shape.
+  let last = aspect();
+  new ResizeObserver(() => {
+    const a = aspect();
+    if (!a || a === last) return;
+    if (viewer.isLoaded()) {
+      const v = vfovFromHfov(viewer.getHfov(), last);
+      const [lo, hi] = bounds(a);
+      viewer.setHfovBounds([lo, hi]);
+      viewer.setHfov(clamp(hfovFromVfov(v, a), lo, hi), false);
+    }
+    last = a;
+  }).observe(el);
+});
+</script>
+</body>
+</html>
