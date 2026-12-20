@@ -87,10 +87,6 @@
   gap: calc(10px * var(--pv-scale, 1));
   pointer-events: none;
 }
-/* Narrow windows: sit under the compass instead of beside it. */
-.pv-topright.pv-below {
-  top: calc(max(18px, calc(env(safe-area-inset-top) + 8px)) + 44px * var(--pv-scale, 1));
-}
 .pv-fullscreen {
   pointer-events: auto;
   width: calc(34px * var(--pv-scale, 1));

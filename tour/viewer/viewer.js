@@ -732,16 +732,23 @@ export class PanoViewer {
       cv.width = Math.round(w * dpr);
       cv.height = Math.round(h * dpr);
     };
-    const cw = Math.min(this.cfg.compass.width * k, this.width - 24), ch = 34 * k;
+    // Everything stays on one row. The fullscreen button always keeps its
+    // place beside the (centred) compass, which narrows if it must; the zoom
+    // gauge is only shown when there is room for it too.
+    const margin = 16, spacing = 12;   // screen edge / gap to the compass
+    const buttonW = this.topRight.querySelector('.pv-fullscreen') ? 34 * k : 0;
+    const gaugeW = 130 * k + (buttonW ? 10 * k : 0);
+    const compassShown = this.cfg.compass.show;
+    let cw = Math.min(this.cfg.compass.width * k, this.width - 24);
+    if (buttonW) cw = Math.min(cw, this.width - 2 * (margin + buttonW + spacing));
+    cw = Math.max(cw, 0);
+    const ch = 34 * k;
     size(this.compass, cw, ch);
     size(this.zoomGauge, 130 * k, ch);
     this.container.style.setProperty('--pv-scale', k);
-    // If the compass and the top-right group would collide, drop the group
-    // below the compass.
-    const groupW = this.topRight.getBoundingClientRect().width || 180 * k;
-    const compassShown = this.cfg.compass.show;
-    this.topRight.classList.toggle('pv-below',
-      compassShown && (this.width - cw) / 2 < groupW + 24);
+    const side = compassShown ? (this.width - cw) / 2 : this.width;
+    this.zoomGauge.hidden =
+      !this.cfg.overlay.zoom || side < margin + buttonW + gaugeW + spacing;
     // The vfov (perceived zoom) is kept; only the limits move with the shape.
     this._clampView();
     this.dirty = true;
@@ -825,7 +832,7 @@ export class PanoViewer {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (t === null) this._placeMarkers(f);
     if (this.cfg.compass.show) this._drawCompass();
-    if (this.cfg.overlay.zoom) this._drawZoomGauge();
+    if (!this.zoomGauge.hidden) this._drawZoomGauge();
     if (this.debugBox) this._updateDebug(f);
   }
 
