@@ -7,8 +7,8 @@ Run (from the 3d-walker folder):
 
 By default every camera whose name starts with "pano_" is rendered, and the
 output file is named after the camera without that prefix:
-    pano_living-room  ->  tour/panoramas/living-room.jpg
-    pano_entryway     ->  tour/panoramas/entryway.jpg
+    pano_living-room  ->  tour/panoramas/living-room.webp
+    pano_entryway     ->  tour/panoramas/entryway.webp
 so the camera name (minus the prefix) is the scene id / file name used in
 tour.json.
 
@@ -29,9 +29,25 @@ Useful options (everything after the lone "--" goes to this script):
     --cameras pano_living-room pano_entryway   render only these
     --prefix pano_                             change the camera-name prefix
     --width 4096 --height 2048                 resolution (keep 2:1)
-    --samples 256                              Cycles samples
-    --quality 90                               JPEG quality
-    --device GPU                               use the GPU (CPU is default)
+    --noise-threshold 0                        adaptive sampling noise target;
+                                               smaller = cleaner and slower,
+                                               0 = Blender chooses
+    --samples 1024                             cap on samples per pixel
+                                               (0: no cap)
+    --denoise-passes RGB_ALBEDO_NORMAL         denoiser guides (default), or
+                                               RGB_ALBEDO / RGB
+    --dither 2                                 more dither against banding in
+                                               8-bit output (file value: 1)
+    --time-limit 240                           cap in seconds (0: none)
+    --format WEBP                              WEBP (default, lossless at
+                                               quality 100), JPEG, PNG, EXR
+    --color-depth 16                           bits per channel (PNG: 8/16,
+                                               EXR: 16 half / 32 float;
+                                               WEBP and JPEG are always 8)
+    --quality 100                              WEBP / JPEG quality; WEBP 100
+                                               is lossless (default)
+    --device GPU                               force GPU or CPU (default: keep
+                                               the .blend file's setting)
     --list                                     list cameras and exit (no render)
     --positions-only                           write cameras.json, no render
     --positions-file tour/cameras.json         where to write positions
@@ -63,9 +79,28 @@ def parse_args():
     p.add_argument("--cameras", nargs="*", help="camera object names to render")
     p.add_argument("--width", type=int, default=4096)
     p.add_argument("--height", type=int, default=2048)
-    p.add_argument("--samples", type=int, default=None)
-    p.add_argument("--quality", type=int, default=90)
-    p.add_argument("--device", choices=["CPU", "GPU"], default="CPU")
+    p.add_argument("--noise-threshold", type=float, default=0.0,
+                   help="adaptive sampling threshold, the quality target "
+                        "(0 = Blender picks it automatically)")
+    p.add_argument("--denoise-passes", default="RGB_ALBEDO_NORMAL",
+                   choices=["RGB", "RGB_ALBEDO", "RGB_ALBEDO_NORMAL"],
+                   help="denoiser guide passes; more = sharper detail")
+    p.add_argument("--dither", type=float, default=None,
+                   help="dither intensity against banding in 8-bit output "
+                        "(default: keep the file's, 1.0 here)")
+    p.add_argument("--samples", type=int, default=1024,
+                   help="max samples per pixel, 0 = no cap")
+    p.add_argument("--time-limit", type=float, default=240.0,
+                   help="max seconds per render, 0 = no limit")
+    p.add_argument("--format", choices=["WEBP", "JPEG", "PNG", "EXR"],
+                   default="WEBP",
+                   help="output format; PNG and EXR are lossless")
+    p.add_argument("--color-depth", type=int, default=None,
+                   help="bits per channel (default: 16 for PNG and EXR)")
+    p.add_argument("--quality", type=int, default=100,
+                   help="WEBP / JPEG quality (WEBP 100 = lossless)")
+    p.add_argument("--device", choices=["CPU", "GPU"], default=None,
+                   help="default: keep the scene's own device setting")
     p.add_argument("--list", action="store_true",
                    help="list cameras in the file and exit without rendering")
     p.add_argument("--positions-only", action="store_true",
@@ -74,7 +109,7 @@ def parse_args():
                    help="JSON file receiving camera positions and headings")
     p.add_argument("--no-links", action="store_true",
                    help="do not compute links by line of sight")
-    p.add_argument("--link-max-distance", type=float, default=4.0)
+    p.add_argument("--link-max-distance", type=float, default=5.0)
     p.add_argument("--link-heights", type=float, nargs="+",
                    default=[0.3, 0.6, 1.0, 1.5])
     p.add_argument("--link-width", type=float, default=0.2)
@@ -100,6 +135,46 @@ def enable_gpu():
             print(f"Using GPU backend {kind}: {[d.name for d in gpus]}")
             return
     print("No GPU found, falling back to CPU")
+
+
+def install_timing_handlers():
+    """Print when each phase of a render starts, to see where time goes.
+
+    Cycles' time limit only covers sampling, not scene sync, BVH build, kernel
+    compilation or denoising. render_stats fires whenever Blender's status
+    line changes (sync steps, sample progress, denoising), so the gaps
+    between its prints show how long each stretch took.
+    """
+    h = bpy.app.handlers
+    state = {"t0": time.time(), "last": 0.0, "n": 0}
+
+    def stamp(label):
+        return f"[{time.time() - state['t0']:7.1f}s] {label}"
+
+    def on_init(*_):
+        state["t0"], state["n"] = time.time(), 0
+        print(stamp("render_init"))
+
+    def on_pre(*_):
+        print(stamp("render_pre (frame setup done)"))
+
+    def on_stats(*_):
+        state["n"] += 1
+        now = time.time() - state["t0"]
+        if now - state["last"] >= 5.0:      # at most one line per 5 s
+            state["last"] = now
+            print(stamp(f"render_stats update #{state['n']}"))
+
+    def on_post(*_):
+        print(stamp(f"render_post ({state['n']} status updates)"))
+
+    def on_complete(*_):
+        print(stamp("render_complete (image saved)"))
+
+    for lst, fn in ((h.render_init, on_init), (h.render_pre, on_pre),
+                    (h.render_stats, on_stats), (h.render_post, on_post),
+                    (h.render_complete, on_complete)):
+        lst.append(fn)
 
 
 def make_equirectangular(cam):
@@ -281,23 +356,48 @@ def main():
     r.resolution_x, r.resolution_y = a.width, a.height
     r.resolution_percentage = 100
     r.pixel_aspect_x = r.pixel_aspect_y = 1.0
-    r.image_settings.file_format = "JPEG"
-    r.image_settings.quality = a.quality
-    r.image_settings.color_mode = "RGB"
+    if a.dither is not None:
+        r.dither_intensity = a.dither
+    ims = r.image_settings
+    ims.file_format = "OPEN_EXR" if a.format == "EXR" else a.format
+    ims.color_mode = "RGB"
+    if a.format in ("WEBP", "JPEG"):
+        ims.quality = a.quality
+        ext = "webp" if a.format == "WEBP" else "jpg"
+    elif a.format == "PNG":
+        ims.color_depth = str(a.color_depth or 16)
+        ims.compression = 15    # lossless, only affects file size / speed
+        ext = "png"
+    else:
+        ims.color_depth = str(a.color_depth or 16)
+        ims.exr_codec = "ZIP"   # lossless
+        ext = "exr"
     r.use_file_extension = True
-    if a.samples:
-        scene.cycles.samples = a.samples
+    scene.cycles.use_adaptive_sampling = True
+    scene.cycles.adaptive_threshold = a.noise_threshold
+    # Blender has no "unlimited" (0 is clamped to 1): use its maximum instead.
+    scene.cycles.samples = a.samples or 16777216
+    scene.cycles.time_limit = a.time_limit
     scene.cycles.use_denoising = True
+    # Albedo + normal guide passes let the denoiser keep textures and edges
+    # sharp instead of smearing them (the file had colour only).
+    scene.cycles.denoising_input_passes = a.denoise_passes
     if a.device == "GPU":
         enable_gpu()
+    elif a.device == "CPU":
+        scene.cycles.device = "CPU"
+    print(f"Cycles device: {scene.cycles.device}, samples: {scene.cycles.samples}, "
+          f"time limit: {scene.cycles.time_limit}s, "
+          f"adaptive: {scene.cycles.use_adaptive_sampling}")
+    install_timing_handlers()
 
     t0 = time.time()
     for cam in cams:
         name = scene_id(cam, a.prefix)
         make_equirectangular(cam)
         scene.camera = cam
-        r.filepath = os.path.join(out_dir, name)    # Blender adds ".jpg"
-        print(f"--- Rendering {cam.name} -> {r.filepath}.jpg")
+        r.filepath = os.path.join(out_dir, name)    # Blender adds the extension
+        print(f"--- Rendering {cam.name} -> {r.filepath}.{ext}")
         bpy.ops.render.render(write_still=True)
     print(f"Done: {len(cams)} image(s) in {time.time() - t0:.0f}s")
 
