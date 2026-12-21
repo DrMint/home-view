@@ -222,6 +222,37 @@ export function deviceView(alpha, beta, gamma, screenAngle = 0) {
 }
 
 // ---------------------------------------------------------------------------
+// Image formats
+
+// A scene's panorama is a URL or a list of URLs in order of preference
+// (e.g. ["x.jxl", "x.jpg"]). Formats not every browser decodes are probed
+// once with a tiny embedded sample, so an unsupported file is never
+// downloaded; anything else is assumed to work, with a fallback on error.
+const FORMAT_PROBES = {
+  jxl: 'data:image/jxl;base64,/woAEBAJCAABACgASxiLFcJJQU5/AA==',
+  avif: 'data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUEAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAJgAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAAQAAAAEAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBIAAAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAALm1kYXQSAAoHOAAGkBDQaTIZGUJjBMPPPPNAAACQQMkcYUuNGtYQVLH7IA==',
+  webp: 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA',
+};
+const formatSupport = new Map();
+
+function formatSupported(url) {
+  const ext = /\.([a-z0-9]+)(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase();
+  const probe = FORMAT_PROBES[ext];
+  if (!probe) return Promise.resolve(true);
+  if (!formatSupport.has(ext)) {
+    formatSupport.set(ext, new Promise(resolve => {
+      const img = new Image();
+      img.onload = () => resolve(img.naturalWidth > 0);
+      img.onerror = () => resolve(false);
+      img.src = probe;
+    }));
+  }
+  return formatSupport.get(ext);
+}
+
+const panoramaSources = scene => [].concat(scene.panorama ?? []);
+
+// ---------------------------------------------------------------------------
 // Shaders
 
 const VERT = `#version 300 es
@@ -436,10 +467,10 @@ export class PanoViewer {
     this.loadingScene = sceneId;
     let img;
     try {
-      img = await this._loadImage(scene.panorama);
+      img = await this._loadPanorama(scene);
     } catch (e) {
       this.loadingScene = null;
-      this._setStatus(`Could not load ${scene.panorama}`);
+      this._setStatus(`Could not load ${panoramaSources(scene).join(' or ')}`);
       throw e;
     }
     this.loadingScene = null;
@@ -743,6 +774,20 @@ export class PanoViewer {
     return tex;
   }
 
+  /** The first of the scene's panorama sources this browser can show. */
+  async _loadPanorama(scene) {
+    let error = new Error('No panorama');
+    for (const url of panoramaSources(scene)) {
+      if (!(await formatSupported(url))) continue;
+      try {
+        return await this._loadImage(url);
+      } catch (e) {
+        error = e;
+      }
+    }
+    throw error;
+  }
+
   _loadImage(url) {
     if (!this.images.has(url)) {
       const p = new Promise((resolve, reject) => {
@@ -765,13 +810,14 @@ export class PanoViewer {
     this.dirty = true;
     // Keep only the current scene and its neighbours in the image cache, and
     // start fetching the neighbours so the next move is instant.
-    const keep = new Set([this.scene.panorama]);
+    const scenes = [this.scene];
     for (const l of this.scene.links || []) {
       const s = this.cfg.scenes[l.scene];
-      if (s) keep.add(s.panorama);
+      if (s) scenes.push(s);
     }
+    const keep = new Set(scenes.flatMap(panoramaSources));
     for (const url of this.images.keys()) if (!keep.has(url)) this.images.delete(url);
-    for (const url of keep) this._loadImage(url).catch(() => {});
+    for (const s of scenes) this._loadPanorama(s).catch(() => {});
     this.container.dispatchEvent(new CustomEvent('scenechange', { detail: { sceneId } }));
   }
 

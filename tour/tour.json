@@ -47,16 +47,16 @@
   },
   "cameras": "cameras.json",
   "scenes": {
-    "entryway-1": { "panorama": "panoramas/entryway-1.jpg" },
-    "entryway-2": { "panorama": "panoramas/entryway-2.jpg" },
-    "entryway-3": { "panorama": "panoramas/entryway-3.jpg" },
-    "kitchen-1": { "panorama": "panoramas/kitchen-1.jpg" },
-    "kitchen-2": { "panorama": "panoramas/kitchen-2.jpg" },
-    "kitchen-3": { "panorama": "panoramas/kitchen-3.jpg" },
-    "living-room-1": { "panorama": "panoramas/living-room-1.jpg" },
-    "living-room-2": { "panorama": "panoramas/living-room-2.jpg" },
-    "living-room-3": { "panorama": "panoramas/living-room-3.jpg" },
-    "living-room-4": { "panorama": "panoramas/living-room-4.jpg" }
+    "entryway-1": { "panorama": ["panoramas/entryway-1.jxl", "panoramas/entryway-1.jpg"] },
+    "entryway-2": { "panorama": ["panoramas/entryway-2.jxl", "panoramas/entryway-2.jpg"] },
+    "entryway-3": { "panorama": ["panoramas/entryway-3.jxl", "panoramas/entryway-3.jpg"] },
+    "kitchen-1": { "panorama": ["panoramas/kitchen-1.jxl", "panoramas/kitchen-1.jpg"] },
+    "kitchen-2": { "panorama": ["panoramas/kitchen-2.jxl", "panoramas/kitchen-2.jpg"] },
+    "kitchen-3": { "panorama": ["panoramas/kitchen-3.jxl", "panoramas/kitchen-3.jpg"] },
+    "living-room-1": { "panorama": ["panoramas/living-room-1.jxl", "panoramas/living-room-1.jpg"] },
+    "living-room-2": { "panorama": ["panoramas/living-room-2.jxl", "panoramas/living-room-2.jpg"] },
+    "living-room-3": { "panorama": ["panoramas/living-room-3.jxl", "panoramas/living-room-3.jpg"] },
+    "living-room-4": { "panorama": ["panoramas/living-room-4.jxl", "panoramas/living-room-4.jpg"] }
   },
   "links": [],
   "noLinks": []
