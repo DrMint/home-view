@@ -89,6 +89,33 @@
       ],
       "heading": -180.0,
       "floor": 0.0038
+    },
+    "loggia-1": {
+      "position": [
+        6.7945,
+        12.7621,
+        1.5
+      ],
+      "heading": -180.0,
+      "floor": 0.002
+    },
+    "loggia-2": {
+      "position": [
+        4.8419,
+        12.5741,
+        1.5
+      ],
+      "heading": -180.0,
+      "floor": 0.002
+    },
+    "loggia-3": {
+      "position": [
+        2.8954,
+        12.5741,
+        1.5
+      ],
+      "heading": -180.0,
+      "floor": 0.002
     }
   },
   "links": [
@@ -101,11 +128,17 @@
     ["entryway-3", "living-room-1"],
     ["entryway-3", "living-room-2"],
     ["kitchen-1", "kitchen-2"],
+    ["kitchen-1", "loggia-1"],
     ["kitchen-2", "kitchen-3"],
     ["living-room-1", "living-room-2"],
     ["living-room-1", "living-room-3"],
+    ["living-room-1", "loggia-2"],
     ["living-room-2", "living-room-3"],
     ["living-room-2", "living-room-4"],
-    ["living-room-3", "living-room-4"]
+    ["living-room-3", "living-room-4"],
+    ["living-room-3", "loggia-1"],
+    ["loggia-1", "loggia-2"],
+    ["loggia-1", "loggia-3"],
+    ["loggia-2", "loggia-3"]
   ]
 }

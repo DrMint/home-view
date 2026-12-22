@@ -48,6 +48,10 @@ Useful options (everything after the lone "--" goes to this script):
                                                is lossless (default)
     --device GPU                               force GPU or CPU (default: keep
                                                the .blend file's setting)
+    --persistent-data                          keep scene data on the GPU between
+                                               cameras (off: runs out of memory)
+    --hiprt                                    AMD hardware ray tracing: faster
+                                               sampling, about 4 GB more memory
     --list                                     list cameras and exit (no render)
     --positions-only                           write cameras.json, no render
     --positions-file tour/cameras.json         where to write positions
@@ -101,6 +105,10 @@ def parse_args():
                    help="WEBP / JPEG quality (WEBP 100 = lossless)")
     p.add_argument("--device", choices=["CPU", "GPU"], default=None,
                    help="default: keep the scene's own device setting")
+    p.add_argument("--persistent-data", action="store_true",
+                   help="keep scene data in GPU memory between cameras")
+    p.add_argument("--hiprt", action="store_true",
+                   help="use AMD hardware ray tracing (needs more GPU memory)")
     p.add_argument("--list", action="store_true",
                    help="list cameras in the file and exit without rendering")
     p.add_argument("--positions-only", action="store_true",
@@ -135,6 +143,21 @@ def enable_gpu():
             print(f"Using GPU backend {kind}: {[d.name for d in gpus]}")
             return
     print("No GPU found, falling back to CPU")
+
+
+def limit_gpu_memory(a):
+    """Override the settings that make this scene run out of GPU memory.
+
+    Persistent data keeps the previous camera's data on the GPU while the next
+    one loads. HIP-RT's ray tracing structures take about 4 GB more than the
+    default BVH here. Both changes last for this process only: neither the
+    .blend file nor the user preferences are saved.
+    """
+    bpy.context.scene.render.use_persistent_data = a.persistent_data
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    if hasattr(prefs, "use_hiprt"):
+        prefs.use_hiprt = a.hiprt
+    print(f"Persistent data: {a.persistent_data}, HIP-RT: {a.hiprt}")
 
 
 def install_timing_handlers():
@@ -386,6 +409,7 @@ def main():
         enable_gpu()
     elif a.device == "CPU":
         scene.cycles.device = "CPU"
+    limit_gpu_memory(a)
     print(f"Cycles device: {scene.cycles.device}, samples: {scene.cycles.samples}, "
           f"time limit: {scene.cycles.time_limit}s, "
           f"adaptive: {scene.cycles.use_adaptive_sampling}")
